@@ -838,7 +838,6 @@ async function notifyLeaveDaysAdjusted(
       adj.direction === "down"
         ? `Dein Urlaub vom ${von} bis ${bis} verbraucht jetzt ${fmtDecimalDe(adj.newDays)} statt ${fmtDecimalDe(adj.oldDays)} Tage — der Schichtplan für diesen Zeitraum steht.`
         : `Dein Urlaub vom ${von} bis ${bis} verbraucht jetzt ${fmtDecimalDe(adj.newDays)} statt ${fmtDecimalDe(adj.oldDays)} Tage. Grund: der Schichtplan für diesen Zeitraum steht.`;
-
     const recipients: Array<{ userId: string; link: string }> = [
       { userId: adj.employeeUserId, link: "/leave" },
       // v1.9.8 manager deep-link convention: /leave lands a manager on their OWN requests.
