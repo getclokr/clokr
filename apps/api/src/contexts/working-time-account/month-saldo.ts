@@ -51,6 +51,7 @@ import {
   monthlyHoursMonthSollMinutes, // Issue #433 (D-11)
   rosterShiftBreakMinutes, // Issue #1056 — the one roster-break rule of the Arbeitszeitkonto
 } from "./close-employee-month";
+import { usualNettoReferenceRange } from "./shift-based-leave-credit"; // Issues #1187 / #1189
 import {
   addWorkingMinutes, // Phase 79 (Issue #79), D-12 — fold step
 } from "../time-tracking";
@@ -632,6 +633,13 @@ export async function computeMonthSaldo(
   }
   const scheduleType = String(schedule.type ?? "");
 
+  // Issues #1187 / #1189 - the reference weeks before the month (SHIFT_BASED only).
+  const referenceRange = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+  const referenceShifts =
+    scheduleType === "SHIFT_BASED"
+      ? await src.shifts(employee.tenantId, referenceRange.from, referenceRange.to)
+      : [];
+
   // Pre-fetch all collections (mirroring overtime.ts lines 943–995)
   const [closeEntries, closeShifts, closeApprovedLeave, closeAbsences, closeCorrections] =
     await Promise.all([
@@ -731,6 +739,11 @@ export async function computeMonthSaldo(
       breakMinutes: e.breakMinutes,
     })),
     shifts: closeShifts.map((sh) => ({
+      date: sh.date,
+      startTime: sh.startTime,
+      endTime: sh.endTime,
+    })),
+    referenceShifts: referenceShifts.map((sh) => ({
       date: sh.date,
       startTime: sh.startTime,
       endTime: sh.endTime,
@@ -858,6 +871,13 @@ export async function computeMonthSaldo(
         };
         for (const lr of closeApprovedLeave) addRange(lr.startDate, lr.endDate);
         for (const ab of closeAbsences) addRange(ab.startDate, ab.endDate);
+        // Issue #1187: a planned shift on a holiday is neither roster progress nor period
+        // roster, exactly like the core's R.
+        const fromStr = dateStrInTz(fromD, tz);
+        const toStr = dateStrInTz(toD, tz);
+        for (const day of holidayDateStrings) {
+          if (day >= fromStr && day <= toStr) set.add(day);
+        }
         return set;
       };
       const coveredToDate = buildCovered(effectiveStart, dayEnd);
@@ -901,10 +921,12 @@ export async function computeMonthSaldo(
     // Filter entries/shifts to [effectiveStart, dayEnd]
     const dayEntries = closeEntries.filter((e) => e.date >= effectiveStart && e.date <= dayEnd);
 
-    // Window-filtered holiday set (partial window only)
-    const partialHolidaySet = new Set(
-      [...holidayDateStrings].filter((d) => d >= startStr && d <= dayStr),
-    );
+    // Window-filtered holiday set (partial window only). Issue #1187: SHIFT_BASED takes the whole
+    // month's holidays, like the month's shifts - they relieve its full-month C_net.
+    const partialHolidaySet =
+      scheduleType === "SHIFT_BASED"
+        ? holidayDateStrings
+        : new Set([...holidayDateStrings].filter((d) => d >= startStr && d <= dayStr));
 
     // For SHIFT_BASED: monthEnd = full-month end (C_net). For non-SHIFT: monthEnd = dayEnd.
     const partialMonthEnd = scheduleType === "SHIFT_BASED" ? monthEnd : dayEnd;

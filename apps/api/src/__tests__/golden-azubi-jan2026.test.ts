@@ -12,11 +12,16 @@
  *
  * Golden numbers (v1.8.28 BS-overtime-swallow fix — see derivation block below):
  *   snapshot.workedMinutes    = 9768  (W=9312 + bsWorked=456)
- *   snapshot.expectedMinutes  = 8664  (C_net; BS day counted ONCE, Feiertag NOT deducted for SHIFT_BASED)
- *   snapshot.balanceMinutes   = +1104 (total worked 9768 − C_net 8664, zero undertime; BS pooled into
+ *   snapshot.expectedMinutes  = 8208  (C_net; BS day counted ONCE, the holiday relieves its lost
+ *                                      time, Issue #1187)
+ *   snapshot.balanceMinutes   = +1560 (total worked 9768 − C_net 8208, zero undertime; BS pooled into
  *                                      the overtime clause so the full salon overtime is credited)
- *   snapshot.carryOver        = 1104
- *   GET /overtime balanceHours = 18.4 (1104 / 60)
+ *   snapshot.carryOver        = 1560
+ *   GET /overtime balanceHours = 26.0 (1560 / 60)
+ * Holiday rule (Issue #1187, § 2 Abs. 1 EFZG): New Year, Thu 2026-01-01, takes the lost time off
+ * the Soll. The person has no Angabe, so any weekday but Sunday is a usual day; there is no planned
+ * shift on 1.1. and none on the 13 Thursdays before, so the lost time is the average day 456. The
+ * week part 1.-4.1. holds two contract days (912), so the week cap does not bind.
  * §15 rationale (owner decision 2026-07-21, BS-FIRST-LONG-DAY-DEFAULT-DECISION.md):
  * the FIRST BS-Langtag credits the individual daily Soll (round(38×60/5)=456), NOT the
  * legacy flat 480. The NOT-NULL vocationalSchoolMinutesPerDay @default(480) was removed
@@ -24,10 +29,10 @@
  *
  * Test structure:
  *   step 1: cron auto-close Jan-2026 → golden snapshot values
- *   step 2: live (post-close) balance == carryOver/60 == 18.4h
+ *   step 2: live (post-close) balance == carryOver/60 == 26.0h
  *   step 3: unlock + manual re-close → identical snapshot (V-03-B)
  *   step 4: unlock + recalc → identical; four-path parity holds (V-03-A/B/C)
- *   step 5: GET /overtime/:empId → balanceHours === 18.4 (HTTP-API path)
+ *   step 5: GET /overtime/:empId → balanceHours === 26.0 (HTTP-API path)
  *   step 6: pure-core closeEmployeeMonth == manual close (byte-identical parity pin)
  *
  * References: 76.32-GOLDEN-SPEC.md, shift-based-saldo-parity.test.ts (patterns),
@@ -81,15 +86,19 @@ const LIVE_NOW = new Date("2026-02-16T10:00:00.000Z");
 //                            contractSoll like every other absence — the BS day is in contractSoll
 //                            once and must be removed there before the §15 slot credit is re-added)
 //   workedMinutes     = W(9312) + bsWorked(456) = 9768
-//   C_net             = max(0, contractSoll(10032) − leaveCredit(1368) − bsAbsenceCredit(456)) + bsExpected(456)
-//                     = max(0, 8208) + 456 = 8664
-//   balanceMinutes    = max(0, (W(9312) + bsWorked(456)) − C_net(8664)) − max(0, R(9312) − W(9312))
-//                     = max(0, 9768 − 8664) − 0 = 1104
-//   carryOver         = 0 + 1104 = 1104
-//   balanceHours      = 1104 / 60 = 18.4
+//   holidayRelief     = 456 (Issue #1187: New Year Thu 1.1., no shift, no reference weeks → the
+//                            average day; the week part 1.-4.1. has room 912)
+//   C_net             = max(0, contractSoll(10032) − leaveCredit(1368) − bsAbsenceCredit(456)
+//                       − holidayRelief(456)) + bsExpected(456)
+//                     = max(0, 7752) + 456 = 8208
+//   balanceMinutes    = max(0, (W(9312) + bsWorked(456)) − C_net(8208)) − max(0, R(9312) − W(9312))
+//                     = max(0, 9768 − 8208) − 0 = 1560
+//   carryOver         = 0 + 1560 = 1560
+//   balanceHours      = 1560 / 60 = 26.0
 // This Azubi worked the full roster (R=9312) which exceeds the SALON net contractual Soll after
-// Urlaub+BS reduction (salon-net = C_net − bsExpected = 8664 − 456 = 8208) → 9312 − 8208 = 1104 min
-// legitimate salon overtime; the BS day is Soll-neutral. Two earlier bugs each hid part of this:
+// Urlaub+BS+holiday reduction (salon-net = C_net − bsExpected = 8208 − 456 = 7752) → 9312 − 7752 =
+// 1560 min legitimate salon overtime; the BS day is Soll-neutral. Two earlier bugs each hid part of
+// this (figures of that time, before the #1187 holiday relief):
 //   - the OLD double-count inflated C_net to 9120 (BS counted twice), reporting +192;
 //   - v1.8.27 fixed the double-count but the SWALLOW remained: the overtime clause compared
 //     salon-only W(9312) against a C_net that still includes the BS Soll → +648 (456 still lost).
@@ -97,10 +106,10 @@ const LIVE_NOW = new Date("2026-02-16T10:00:00.000Z");
 //     C_net and the full salon overtime is credited → +1104. Ist(9768) − Soll(8664) with zero
 //     undertime = 1104, so the stored worked/expected/balance triple is now self-consistent.
 const GOLDEN_WORKED_MINUTES = 9768; // W(9312) + bsWorked(456)
-const GOLDEN_EXPECTED_MINUTES = 8664; // C_net — BS day counted ONCE; Feiertag NOT deducted for SHIFT_BASED
-const GOLDEN_BALANCE_MINUTES = 1104; // total worked 9768 − C_net 8664, zero undertime (BS pooled → no swallow)
-const GOLDEN_CARRY_OVER = 1104;
-const GOLDEN_BALANCE_HOURS = 18.4; // 1104 / 60
+const GOLDEN_EXPECTED_MINUTES = 8208; // C_net — BS day counted ONCE; New Year relieves 456 (#1187)
+const GOLDEN_BALANCE_MINUTES = 1560; // total worked 9768 − C_net 8208, zero undertime (BS pooled → no swallow)
+const GOLDEN_CARRY_OVER = 1560;
+const GOLDEN_BALANCE_HOURS = 26; // 1560 / 60
 
 // ── Rostered shifts (17 total, spec §1.3) ────────────────────────────────────
 // All shifts start at 08:00; end = 08:00 + brutto.
@@ -475,7 +484,7 @@ describe("Phase 76.32 — GOLDEN Azubi Jan 2026: BS + Urlaub + Feiertag", () => 
   });
 
   // ── step 1: cron auto-close → golden snapshot values ─────────────────────
-  it("step 1: cron closes Jan 2026 → golden snapshot (workedMinutes=9768, expectedMinutes=8664, balance=+1104, carryOver=1104)", async () => {
+  it("step 1: cron closes Jan 2026 → golden snapshot (workedMinutes=9768, expectedMinutes=8208, balance=+1560, carryOver=1560)", async () => {
     await runCronAt(app, CRON_NOW.toISOString());
 
     const snap = await fetchJanSnapshot(app, empId);
@@ -487,13 +496,13 @@ describe("Phase 76.32 — GOLDEN Azubi Jan 2026: BS + Urlaub + Feiertag", () => 
     );
     expect(
       snap!.expectedMinutes,
-      "expectedMinutes = C_net (Feiertag NOT deducted for SHIFT_BASED)",
+      "expectedMinutes = C_net (the holiday relieves its lost time, #1187)",
     ).toBe(GOLDEN_EXPECTED_MINUTES);
     expect(
       snap!.balanceMinutes,
-      "balance = +1104 (overtime clause; BS pooled → full salon overtime credited, no swallow)",
+      "balance = +1560 (overtime clause; BS pooled → full salon overtime credited, no swallow)",
     ).toBe(GOLDEN_BALANCE_MINUTES);
-    expect(snap!.carryOver, "carryOver = 0 + 1104").toBe(GOLDEN_CARRY_OVER);
+    expect(snap!.carryOver, "carryOver = 0 + 1560").toBe(GOLDEN_CARRY_OVER);
 
     close1Snap = {
       workedMinutes: snap!.workedMinutes,
@@ -504,7 +513,7 @@ describe("Phase 76.32 — GOLDEN Azubi Jan 2026: BS + Urlaub + Feiertag", () => 
   }, 120_000);
 
   // ── step 2: live (post-close) == carryOver/60 ────────────────────────────
-  it("step 2: live (post-close Feb 16) == carryOver/60 == 18.4h (V-03-A, §615 Feb open range = 0)", async () => {
+  it("step 2: live (post-close Feb 16) == carryOver/60 == 26.0h (V-03-A, §615 Feb open range = 0)", async () => {
     const live = await liveBalanceAt(app, empId, LIVE_NOW.toISOString());
     expect(live).toBeCloseTo(GOLDEN_BALANCE_HOURS, 1);
     expect(live).toBeCloseTo(close1Snap.carryOver / 60, 1);
@@ -580,8 +589,8 @@ describe("Phase 76.32 — GOLDEN Azubi Jan 2026: BS + Urlaub + Feiertag", () => 
     expect(recalcSnap!.carryOver).toBe(GOLDEN_CARRY_OVER);
   }, 60_000);
 
-  // ── step 5: GET /overtime/:empId → balanceHours === 18.4 (HTTP-API path) ───
-  it("step 5: GET /overtime/:empId → balanceHours === 18.4 (spec §3.2, HTTP-API path)", async () => {
+  // ── step 5: GET /overtime/:empId → balanceHours === 26.0 (HTTP-API path) ───
+  it("step 5: GET /overtime/:empId → balanceHours === 26.0 (spec §3.2, HTTP-API path)", async () => {
     const res = await app.inject({
       method: "GET",
       url: `/api/v1/overtime/${empId}`,

@@ -808,6 +808,9 @@ export async function run(): Promise<number> {
             breakOver9hOverride: 0,
             entries: entries as CloseMonthInput["entries"],
             shifts: shifts as CloseMonthInput["shifts"],
+            // Issues #1187 / #1189: the query above is unbounded; the core takes the reference
+            // weeks before the month out of it.
+            referenceShifts: shifts as CloseMonthInput["referenceShifts"],
             approvedLeave: approvedLeave as CloseMonthInput["approvedLeave"],
             absences: absences as CloseMonthInput["absences"],
             holidayDateStrings,

@@ -874,7 +874,10 @@ const CELLS: Cell[] = [
     id: "sb-40-4-feiertag",
     scheduleType: "SHIFT_BASED",
     classification: "REGULAR",
-    situation: "feiertag — 40h/4-day, holiday NOT deducted, §615 nets gap",
+    situation:
+      "feiertag — 40h/4-day, holiday on a usual day relieves the lost time (§ 2 EFZG, BAG 5 AZR 667/09)",
+    // Issue #1187: 17 Mo-Do days x 600 = 10200; New Year (Thu, usual, no reference weeks)
+    // relieves the average day 600 -> 9600.
     schedule: SB_40_4,
     year: 2026,
     month: 1,
@@ -891,7 +894,7 @@ const CELLS: Cell[] = [
     holidays: [NEUJAHR],
     expected: {
       workedMinutes: 9600,
-      expectedMinutes: 10200,
+      expectedMinutes: 9600,
       balanceMinutes: 0,
       carryOver: 0,
       overtimeHours: 0,
@@ -902,7 +905,10 @@ const CELLS: Cell[] = [
     id: "sb-30-4-feiertag",
     scheduleType: "SHIFT_BASED",
     classification: "REGULAR",
-    situation: "feiertag — 30h/4-day, holiday NOT deducted, §615 nets gap",
+    situation:
+      "feiertag — 30h/4-day, holiday on a usual day relieves the lost time (§ 2 EFZG, BAG 5 AZR 667/09)",
+    // Issue #1187: 17 Mo-Do days x 450 = 7650; New Year (Thu, usual, no reference weeks)
+    // relieves the average day 450 -> 7200.
     schedule: SB_30_4,
     year: 2026,
     month: 1,
@@ -918,7 +924,7 @@ const CELLS: Cell[] = [
     holidays: [NEUJAHR],
     expected: {
       workedMinutes: 7200,
-      expectedMinutes: 7650,
+      expectedMinutes: 7200,
       balanceMinutes: 0,
       carryOver: 0,
       overtimeHours: 0,

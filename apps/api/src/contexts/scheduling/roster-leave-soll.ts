@@ -16,6 +16,7 @@ import {
   rosterPlannedNettoByDate,
   shiftBasedLeaveRelief,
   toCloseMonthApprovedLeave,
+  usualNettoReferenceRange,
 } from "../working-time-account";
 import { getShiftsInRange } from "./facade/shifts";
 
@@ -41,10 +42,14 @@ function dayStart(iso: string): Date {
 }
 
 /**
- * Per person, the minutes the approved leave of the displayed week relieves on its SHIFT_BASED days,
- * priced by the saldo core's own rule. Every effective leave row of such a day goes through it
- * (contract-basis types such as vacation as well as the roster-basis sick / child sick / Sonderurlaub
- * rows), because the weekly cap and the first claim of a day are computed over all of them together.
+ * Per person, the minutes the approved leave and the holidays of the displayed week relieve on its
+ * SHIFT_BASED days, priced by the saldo core's own rule. Every effective leave row of such a day
+ * goes through it (contract-basis types such as vacation as well as the roster-basis sick / child
+ * sick / Sonderurlaub rows), because the weekly cap and the first claim of a day are computed over
+ * all of them together. The holidays at the work location (`holidaysByEmp`) claim their day first
+ * (Issues #1187 / #1189) and are returned apart from the leave: the planner shows leave minutes as
+ * leave. `absencesByEmp` are only read to keep "holiday + absences <= contract of the week"; they
+ * are never booked here.
  *
  * The days it prices are claimed into `claimSetFor(person)`, so the roster's Ø-day loops find them
  * already claimed and price them at 0; days of a non-SHIFT_BASED contract in a mixed week stay with
@@ -74,6 +79,17 @@ export async function shiftBasedLeaveMinutesByEmp(
       halfDay: boolean;
       leaveType: { code: string | null } | null;
     }>;
+    holidaysByEmp: ReadonlyMap<string, ReadonlySet<string>>;
+    absencesByEmp: ReadonlyMap<
+      string,
+      ReadonlyArray<{
+        startDate: Date;
+        endDate: Date;
+        type: string;
+        source: string;
+        halfDay: boolean;
+      }>
+    >;
     bsDaysByEmp: ReadonlyMap<string, ReadonlySet<string>>;
     tz: string;
     tenantConfig: {
@@ -83,25 +99,36 @@ export async function shiftBasedLeaveMinutesByEmp(
     } | null;
     claimSetFor: (employeeId: string) => Set<string>;
   },
-): Promise<Map<string, number>> {
+): Promise<{
+  leaveMinutesByEmp: Map<string, number>;
+  holidayMinutesByEmp: Map<string, number>;
+}> {
   const { employees, weekDays, schedulesByDay, leave, bsDaysByEmp, tz, tenantConfig } = input;
-  const result = new Map<string, number>();
+  const { holidaysByEmp, absencesByEmp } = input;
+  const leaveMinutesByEmp = new Map<string, number>();
+  const holidayMinutesByEmp = new Map<string, number>();
+  const result = { leaveMinutesByEmp, holidayMinutesByEmp };
 
   const leaveByEmp = new Map<string, typeof leave>();
   for (const lr of leave) {
     leaveByEmp.set(lr.employeeId, [...(leaveByEmp.get(lr.employeeId) ?? []), lr]);
   }
-  const persons = employees.filter(
-    (emp) =>
-      leaveByEmp.has(emp.id) &&
-      (schedulesByDay.get(emp.id) ?? []).some((ws) => ws?.type === "SHIFT_BASED"),
-  );
+  const persons = employees.filter((emp) => {
+    const perDay = schedulesByDay.get(emp.id) ?? [];
+    const holidays = holidaysByEmp.get(emp.id);
+    return (
+      perDay.some((ws) => ws?.type === "SHIFT_BASED") &&
+      (leaveByEmp.has(emp.id) ||
+        weekDays.some((iso, i) => perDay[i]?.type === "SHIFT_BASED" && holidays?.has(iso)))
+    );
+  });
   if (persons.length === 0 || weekDays.length === 0) return result;
 
+  // The week and the reference weeks before it, in one read.
   const weekShifts = await getShiftsInRange(
     db,
     input.scope,
-    dayStart(weekDays[0]!),
+    usualNettoReferenceRange(weekDays[0]!).from,
     dayStart(weekDays[weekDays.length - 1]!),
   );
   const shiftsByEmp = new Map<string, typeof weekShifts>();
@@ -137,13 +164,17 @@ export async function shiftBasedLeaveMinutesByEmp(
       runStart = i;
       if (runSchedule?.type !== "SHIFT_BASED") continue;
 
-      const plannedNettoByDate = rosterPlannedNettoByDate(
+      // One netto map per run, from its reference weeks on; "planned" is its in-run part.
+      const referenceNettoByDate = rosterPlannedNettoByDate(
         shiftsByEmp.get(emp.id) ?? [],
         employeeBreak,
         breakTenant,
-        runFrom,
+        usualNettoReferenceRange(runFrom).fromStr,
         runTo,
         tz,
+      );
+      const plannedNettoByDate = new Map(
+        [...referenceNettoByDate].filter(([dateStr]) => dateStr >= runFrom),
       );
       // Mirrors the saldo core's `bsDatesInMonth`: only the Berufsschultage inside the range.
       const bsInRun = new Set(
@@ -157,16 +188,20 @@ export async function shiftBasedLeaveMinutesByEmp(
         rangeEnd: dayStart(runTo),
         tz,
         plannedNettoByDate,
-        // Issues #1187 / #1189: not yet supplied by the roster - it still prices holidays through
-        // `claimSetFor` and has no reference weeks or absence rows here.
-        referenceNettoByDate: new Map<string, number>(),
-        holidayDateStrings: new Set<string>(),
-        absences: [],
+        referenceNettoByDate,
+        holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set<string>(),
+        absences: [...(absencesByEmp.get(emp.id) ?? [])],
         bsPriority: bsDayPriority(bsInRun, tz),
         claimed: input.claimSetFor(emp.id),
       });
       if (relief.creditMinutes > 0) {
-        result.set(emp.id, (result.get(emp.id) ?? 0) + relief.creditMinutes);
+        leaveMinutesByEmp.set(emp.id, (leaveMinutesByEmp.get(emp.id) ?? 0) + relief.creditMinutes);
+      }
+      if (relief.holidayMinutes > 0) {
+        holidayMinutesByEmp.set(
+          emp.id,
+          (holidayMinutesByEmp.get(emp.id) ?? 0) + relief.holidayMinutes,
+        );
       }
     }
   }

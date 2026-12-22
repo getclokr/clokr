@@ -2005,7 +2005,14 @@ export async function shiftRoutes(app: FastifyInstance) {
       function claimSetFor(employeeId: string): Set<string> {
         let s = claimedByEmp.get(employeeId);
         if (!s) {
-          s = new Set(getEmpHolidaySet(employeeId));
+          // Issue #1187: a SHIFT_BASED day is not seeded - the saldo core's relief claims the
+          // holidays that relieve it (a holiday on a non-usual day without a shift claims nothing).
+          const holidays = getEmpHolidaySet(employeeId);
+          const perDay = schedulesByDay.get(employeeId);
+          weekDays.forEach((iso, i) => {
+            if (perDay?.[i]?.type === "SHIFT_BASED") holidays.delete(iso);
+          });
+          s = holidays;
           claimedByEmp.set(employeeId, s);
         }
         return s;
@@ -2056,18 +2063,26 @@ export async function shiftRoutes(app: FastifyInstance) {
 
       // Issue #1142: a SHIFT_BASED day takes the saldo core's leave relief (roster-leave-soll.ts) and
       // is claimed there first, so the Ø-day pricing of the two loops below finds it already claimed.
-      const shiftBasedLeave = await shiftBasedLeaveMinutesByEmp(app.prisma, {
+      // Issue #1187: its holiday relief comes from the same call and enters only the contract Soll.
+      const absencesByEmp = new Map<string, typeof absencesForSoll>();
+      for (const ab of absencesForSoll) {
+        absencesByEmp.set(ab.employeeId, [...(absencesByEmp.get(ab.employeeId) ?? []), ab]);
+      }
+      const shiftBasedRelief = await shiftBasedLeaveMinutesByEmp(app.prisma, {
         scope: employeeScopeFor(access, { employeeIds: weekEmployeeIds }),
         employees,
         weekDays,
         schedulesByDay,
         leave: leaveForSoll,
+        holidaysByEmp: new Map(employees.map((emp) => [emp.id, getEmpHolidaySet(emp.id)])),
+        absencesByEmp,
         bsDaysByEmp,
         tz: tenantTz,
         tenantConfig,
         claimSetFor,
       });
-      for (const [id, minutes] of shiftBasedLeave) leaveMinutesByEmp[id] = minutes;
+      for (const [id, minutes] of shiftBasedRelief.leaveMinutesByEmp)
+        leaveMinutesByEmp[id] = minutes;
 
       for (const lr of sortForSollDedup(leaveForSoll)) {
         const sched = scheduleByEmp.get(lr.employeeId);
@@ -2117,11 +2132,11 @@ export async function shiftRoutes(app: FastifyInstance) {
       // ── Phase 76.23 — Server-authoritative contract Soll per SHIFT_BASED employee ──
       // Mirrors the 76.22 C_net caller-contract EXACTLY so the planner Soll and the
       // saldo Soll agree for the same employee/period (D-02 — no drifting second Soll).
-      // Formula (Phase 76.32): max(0, calcExpectedMinutesTz(excludeHolidays) − leaveMin − absenceMin)
+      // Formula: max(0, calcExpectedMinutesTz − leaveMin − absenceMin − holidayMin). Issue #1187: a
+      // SHIFT_BASED day's contract Soll is not holiday-reduced; the saldo core's holiday relief (the
+      // lost time) is subtracted instead. Days of another contract keep excluding holidays.
       // D-01 (Phase 76.32): vocSchoolMin is NOT added here — BS is already on the Ist/assignedH
       // side (bsH in +page.svelte). Adding it here caused BS to count twice (Soll inflation).
-      // D-08 (Phase 76.32): empHolidaySet excludes gesetzliche Feiertage from workdaysInRange
-      // so the displayed Planungs-Soll is reduced on holiday weeks.
       // This is the value the frontend MUST render as the Soll — it MUST NOT re-derive
       // the Soll from sched.weeklyHours (D-02). This field is READ-ONLY; it is NEVER
       // written to OvertimeAccount.balanceHours or SaldoSnapshot (D-04, § 615).
@@ -2137,10 +2152,10 @@ export async function shiftRoutes(app: FastifyInstance) {
         if (wh <= 0) continue;
         // D-08: per-employee public-holiday set (federal-state-aware) via shared helper.
         const empHolidaySet = getEmpHolidaySet(emp.id);
+        const noHolidays = new Set<string>(); // SHIFT_BASED days, see the formula above
         // CR-01 fix: use sundayForSoll (timezone-correct local Sunday 23:59:59)
         // instead of raw UTC sunday to prevent iterateDaysInTz from counting 8
         // days in UTC+ timezones (Europe/Berlin CEST inflated 40h→48h).
-        // D-08: pass empHolidaySet so Feiertage are excluded from workdaysInRange.
         // Issue #389: a week spanning two contracts sums the Soll of each day under the contract
         // valid on it; the same Arbeitszeitkonto function prices every day.
         const baseSoll = hasMixedContracts(emp.id)
@@ -2148,13 +2163,18 @@ export async function shiftRoutes(app: FastifyInstance) {
               const daySched = schedulesByDay.get(emp.id)?.[i];
               if (!daySched) return sum;
               const { start, end } = dayRangeUtc(iso, tenantTz);
-              return sum + calcExpectedMinutesTz(daySched, start, end, tenantTz, empHolidaySet);
+              const excluded = daySched.type === "SHIFT_BASED" ? noHolidays : empHolidaySet;
+              return sum + calcExpectedMinutesTz(daySched, start, end, tenantTz, excluded);
             }, 0)
-          : calcExpectedMinutesTz(sched, monday, sundayForSoll, tenantTz, empHolidaySet);
+          : calcExpectedMinutesTz(sched, monday, sundayForSoll, tenantTz);
         const leaveMin = leaveMinutesByEmp[emp.id] ?? 0;
         const absenceMin = absenceMinutesByEmp[emp.id] ?? 0;
         // D-01: vocSchoolMin removed — bsH is already on assignedH (Ist) side in the frontend.
-        contractSollMinutesByEmp[emp.id] = Math.max(0, baseSoll - leaveMin - absenceMin);
+        const holidayMin = shiftBasedRelief.holidayMinutesByEmp.get(emp.id) ?? 0;
+        contractSollMinutesByEmp[emp.id] = Math.max(
+          0,
+          baseSoll - leaveMin - absenceMin - holidayMin,
+        );
       }
 
       // v1.7.4 hotfix — per-(employee × day) SchoolHolidayPeriod info. Emitted

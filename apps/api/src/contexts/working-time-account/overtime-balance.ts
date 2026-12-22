@@ -40,6 +40,7 @@ import {
   resolveMonthContract, // Issue #780 — no contract yet at month end = no Soll
   rosterShiftBreakMinutes, // Issue #1056 — the one roster-break rule of the Arbeitszeitkonto
 } from "./close-employee-month"; // SNAP-03 — Phase 76.27
+import { usualNettoReferenceRange } from "./shift-based-leave-credit"; // Issues #1187 / #1189
 import { NO_CONTRACT_SCHEDULE } from "./month-contract"; // Issue #780
 import { isTrackOnlySchedule } from "./track-only-schedule"; // Issue #494 — the one track-only rule
 import { getTenantTimezone, dateStrInTz, monthRangeUtc, monthDayBounds } from "./timezone";
@@ -429,11 +430,22 @@ async function computeAccountChain(
   const shiftRangeLastDay =
     currentMonthRange.end > rangeLastDay ? currentMonthRange.end : rangeLastDay;
 
+  // Issues #1187 / #1189 - the SHIFT_BASED read also covers the reference weeks before the first
+  // evaluated month; every month below takes its own window out of it.
+  const firstMonthFirstDay =
+    completeOpenMonths[0]?.monthFirstDay ??
+    monthDayBounds(currentMonthRange.start, currentMonthRange.end, tz).firstDay;
+  const shiftRangeFirstDay = usualNettoReferenceRange(dateStrInTz(firstMonthFirstDay, tz)).from;
+
   // Phase 100B Plan 05 — S1, contexts/scheduling facade. Issue #451 (D-04): gated on
   // anyMonthShiftBased (any EVALUATED month's own contract), not today's contract.
   const allShifts = anyMonthShiftBased
-    ? await src.shifts(employee?.tenantId ?? "", rangeFirstDay, shiftRangeLastDay)
+    ? await src.shifts(employee?.tenantId ?? "", shiftRangeFirstDay, shiftRangeLastDay)
     : [];
+  const referenceShiftsBefore = (monthFirstDay: Date) => {
+    const ref = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+    return allShifts.filter((s) => s.date >= ref.from && s.date <= ref.to);
+  };
 
   // Upper bound = shiftRangeLastDay (= full current calendar month, NOT effectiveEnd).
   // The SHIFT_BASED partial-month C_net credit (closeEmployeeMonth uses monthEnd =
@@ -548,6 +560,7 @@ async function computeAccountChain(
         breakMinutes: e.breakMinutes ?? 0,
       })),
       shifts: monthShifts,
+      referenceShifts: referenceShiftsBefore(monthFirstDay), // Issues #1187 / #1189
       // Issue #220: the shared mapper also derives isOvertimeCompensation from
       // LeaveType.code — never inline it, see toCloseMonthApprovedLeave's doc block.
       approvedLeave: toCloseMonthApprovedLeave(monthLeave),
@@ -638,7 +651,8 @@ async function computeAccountChain(
   //      currentMonthRange.end (full-month C_net) while monthLastDay = effectiveEnd
   //      (partial window for shift/entry clamping). See RESEARCH §8.1.
   //   3. holidayDateStrings = partialHolidayExclude — window-filtered so no out-of-window
-  //      holiday inflates the partial expected (SNAP-01 guard, RESEARCH §4).
+  //      holiday inflates the partial expected (SNAP-01 guard, RESEARCH §4). SHIFT_BASED takes
+  //      the whole month's holidays (Issue #1187): they relieve its full-month C_net.
   //
   // BS-doubling (SHIFT_BASED + non-SHIFT) is now handled purely inside the core from the
   // pre-fetched absences (with unterrichtsMinutes) + employeeSlots/patternSlots — no more
@@ -725,6 +739,13 @@ async function computeAccountChain(
         };
         for (const lr of curLeave) add(lr.startDate, lr.endDate);
         for (const ab of curAbsences) add(ab.startDate, ab.endDate);
+        // Issue #1187: a planned shift on a holiday is neither roster progress nor period
+        // roster, exactly like the core's R.
+        const fromStr = dateStrInTz(windowStart, tz);
+        const toStr = dateStrInTz(windowEnd, tz);
+        for (const day of holidayDateStrSet) {
+          if (day >= fromStr && day <= toStr) set.add(day);
+        }
         return set;
       };
 
@@ -769,9 +790,15 @@ async function computeAccountChain(
         todayStr < dateStrInTz(curMonthLastDay, tz);
     }
 
-    // Window-filtered holiday set (partial open window only — SNAP-01 guard).
+    // Window-filtered holiday set (partial open window only — SNAP-01 guard). Issue #1187:
+    // SHIFT_BASED takes the whole month's holidays, like the month's shifts and leave - its C_net
+    // is a full-month figure that the roster proration scales, and the core bounds every other
+    // holiday read to the window end.
     const openStartStr = dateStrInTz(currentMonthOpenStart, tz);
-    const openEndStr = dateStrInTz(effectiveEnd, tz);
+    const openEndStr =
+      partialMonthScheduleType === "SHIFT_BASED"
+        ? dateStrInTz(curMonthLastDay, tz)
+        : dateStrInTz(effectiveEnd, tz);
     const partialHolidayExclude = new Set(
       [...holidayDateStrSet].filter((d) => d >= openStartStr && d <= openEndStr),
     );
@@ -812,6 +839,7 @@ async function computeAccountChain(
       // Issue #1136: the whole month's shifts - the core decides a sick day's relief over the whole
       // month ("planned or not") and bounds R, gap detection and the proration to the window end itself.
       shifts: allShifts.filter((s) => s.date >= curMonthFirstDay && s.date <= curMonthLastDay),
+      referenceShifts: referenceShiftsBefore(curMonthFirstDay), // Issues #1187 / #1189
       // Issue #220: the shared mapper also derives isOvertimeCompensation from
       // LeaveType.code — never inline it, see toCloseMonthApprovedLeave's doc block.
       approvedLeave: toCloseMonthApprovedLeave(curLeave),
@@ -1413,8 +1441,14 @@ export async function loadChainSources(
       ),
       getActiveLeaveOverlapping(app.prisma, scopeAll, from, horizonDay),
       getAbsencesOverlapping(app.prisma, scopeAll, from, horizonDay),
-      // Every bulk person: the month core reads shifts whatever the schedule type is.
-      getShiftsInRange(app.prisma, scopeAll, from, horizonDay),
+      // Every bulk person: the month core reads shifts whatever the schedule type is. Issues #1187
+      // / #1189: from the reference weeks of the earliest month on.
+      getShiftsInRange(
+        app.prisma,
+        scopeAll,
+        usualNettoReferenceRange(`${from.toISOString().slice(0, 7)}-01`).from,
+        horizonDay,
+      ),
       loadBsSlotOverridesForMany(app.prisma, bulkIds),
       // Issue #599 — booked corrections of closed months, the same rows the single read returns.
       getBookedMonthCorrectionsForMany(app.prisma, tenantId, bulkIds, from, horizonDay),
