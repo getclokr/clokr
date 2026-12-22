@@ -23,6 +23,7 @@ import {
   toCloseMonthApprovedLeave,
   resolveMonthContract,
 } from "./close-employee-month"; // Phase 76.26 — shared pure saldo core
+import { usualNettoReferenceRange } from "./shift-based-leave-credit"; // Issues #1187 / #1189
 import { isBridgeSnapshot } from "./saldo-snapshot-cleanup"; // 2026-08 hardening — SNAP-04 bridge guard
 import { computeInjectedDelta } from "./saldo-chain-integrity"; // Phase 98 — shared delta formula
 import { getCarryOverBase } from "./carry-over-base"; // Phase 99 (OB-02) — shared chain-head seed
@@ -424,6 +425,18 @@ export async function recalculateSnapshots(
     );
     const holidayDateStrings = new Set<string>(holidaysByEmployee.get(employeeId)?.keys() ?? []);
 
+    // Issues #1187 / #1189 - the reference weeks before the month (SHIFT_BASED only).
+    const referenceRange = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+    const referenceShifts =
+      String(schedule.type ?? "") === "SHIFT_BASED"
+        ? await getShiftsInRange(
+            app.prisma,
+            { kind: "employee", employeeId, tenantId: employee.tenantId },
+            referenceRange.from,
+            referenceRange.to,
+          )
+        : [];
+
     // Pre-fetch all collections needed by closeEmployeeMonth (parallel for PERF).
     // SHIFT_BASED: shifts also fetched for non-SHIFT; core ignores them for non-SHIFT types.
     const [closeEntries, closeShifts, closeApprovedLeave, closeAbsences] = await Promise.all([
@@ -502,6 +515,7 @@ export async function recalculateSnapshots(
         startTime: sh.startTime,
         endTime: sh.endTime,
       })),
+      referenceShifts,
       // Issue #220: the shared mapper also derives isOvertimeCompensation from
       // LeaveType.code — never inline it, see toCloseMonthApprovedLeave's doc block.
       approvedLeave: toCloseMonthApprovedLeave(closeApprovedLeave),

@@ -29,6 +29,7 @@ import {
   toCloseMonthApprovedLeave,
   resolveMonthContract,
 } from "../close-employee-month"; // Phase 76.26 — shared pure saldo core
+import { usualNettoReferenceRange } from "../shift-based-leave-credit"; // Issues #1187 / #1189
 import { detectMonthGaps } from "../month-gap-check"; // Phase 292 (#292) — the shared gap definition
 import {
   MONTH_CLOSE_DEFERRAL_RELATED_TYPE,
@@ -483,6 +484,18 @@ export const autoCloseMonthPlugin = fp(async (app) => {
                 closeMonthHolidaysByEmployee.get(emp.id)?.keys() ?? [],
               );
 
+              // Issues #1187 / #1189 - the reference weeks before the month (SHIFT_BASED only).
+              const referenceRange = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+              const referenceShifts =
+                String(schedule.type ?? "") === "SHIFT_BASED"
+                  ? await getShiftsInRange(
+                      app.prisma,
+                      { kind: "employee", employeeId: emp.id, tenantId: tenant.id },
+                      referenceRange.from,
+                      referenceRange.to,
+                    )
+                  : [];
+
               // Pre-fetch all collections needed by closeEmployeeMonth
               const [closeEntries, closeShifts, closeApprovedLeave, closeAbsences] =
                 await Promise.all([
@@ -551,6 +564,7 @@ export const autoCloseMonthPlugin = fp(async (app) => {
                   startTime: sh.startTime,
                   endTime: sh.endTime,
                 })),
+                referenceShifts,
                 // Issue #220: the shared mapper also derives isOvertimeCompensation from
                 // LeaveType.code — never inline it, see toCloseMonthApprovedLeave's doc block.
                 approvedLeave: toCloseMonthApprovedLeave(closeApprovedLeave),

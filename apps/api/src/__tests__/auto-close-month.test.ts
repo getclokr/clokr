@@ -428,8 +428,12 @@ describe("auto-close-month plugin — grace period guard (D-11)", () => {
       //   Schedule: weeklyHours=38, Tue+Thu+Fri (3 days/week).
       //   January 2024 has 13 Tue+Thu+Fri workdays (5 Tue + 4 Thu + 4 Fri).
       //   C = round(38 × 60 × 13 / 3) = round(9880) = 9880 min.
-      //   No leave/absence → C_net = 9880 (stored as expectedMinutes, not R=1425).
-      expect(snapshot!.expectedMinutes).toBe(9880); // Model B C_net (was 1425 in Model A)
+      //   Issue #1187: New Year (Mon 1.1.2024) takes the lost time off the Soll (§ 2 Abs. 1 EFZG).
+      //   No shift in the 13 weeks before (hired 1.1.2024) and no usualWorkDays Angabe, so the
+      //   value is the contract average day: 38 × 60 / 3 (3 workDays) = 760 min; it fits the week's
+      //   contract Soll (Tue/Thu/Fri = 2280). No leave/absence.
+      //   C_net = 9880 − 760 = 9120 (stored as expectedMinutes, not R=1425).
+      expect(snapshot!.expectedMinutes).toBe(9120);
 
       await cleanupTestData(app, tenant.id);
     });
@@ -512,14 +516,16 @@ describe("auto-close-month plugin — grace period guard (D-11)", () => {
       //
       // Computation:
       //   Schedule override: weeklyHours=38, Tue+Thu only (2 days/week), fridayHours=0.
-      //   January 2024 has 9 Tue+Thu workdays (5 Tue + 4 Thu).
-      //   C = round(38 × 60 × 9 / 2) = round(10260) = 10260 min.
-      //   Leave credit (Jan 4, Thu, 1 day): calcLeaveAbsenceMinutesTz = round(38×60×1/2) = 1140 min.
-      //   C_net = 10260 − 1140 = 9120 min (stored as expectedMinutes, not R=510).
+      //   The override changes only the {day}Hours placeholders; workDays stays Tue/Thu/Fri, so
+      //   C = round(38 × 60 × 13 / 3) = 9880 min and the contract average day is 2280 / 3 = 760 min.
+      //   Leave credit (vacation Jan 4, Thu, 1 day): 1 × 760 = 760 min.
+      //   Issue #1187: New Year (Mon 1.1.2024), no shift in the 13 weeks before and no Angabe:
+      //   the contract average day, 760 min.
+      //   C_net = 9880 − 760 − 760 = 8360 min (stored as expectedMinutes, not R=510).
       //   R (roster, Jan 2 shift only — Jan 4 in coveredDates): 510 min.
       //   W (worked) = 0 (only time entries without meaningful endTime were seeded for readiness).
-      //   balance = max(0,0−9120) − max(0,510−0) = −510 min.
-      expect(snapshot!.expectedMinutes).toBe(9120); // Model B C_net (was 510 in Model A)
+      //   balance = max(0,0−8360) − max(0,510−0) = −510 min.
+      expect(snapshot!.expectedMinutes).toBe(8360);
 
       await cleanupTestData(app, tenant.id);
     });
@@ -997,8 +1003,10 @@ describe("auto-close-month plugin — grace period guard (D-11)", () => {
       // (contract Ø-Methode Soll), NOT Σ shift netto (Model A was 1425, before that BRUTTO 1515).
       //
       // Same fixture as the auto-close test above (Tue+Thu+Fri, Jan 2024, 13 workdays):
-      //   C = round(38 × 60 × 13 / 3) = 9880 min. No leave/absence → C_net = 9880.
-      expect(active!.expectedMinutes).toBe(9880); // Model B C_net (was 1425 in Model A)
+      //   C = round(38 × 60 × 13 / 3) = 9880 min. No leave/absence.
+      //   Issue #1187: New Year (Mon 1.1.2024), no shift in the 13 weeks before and no Angabe:
+      //   the contract average day 38 × 60 / 3 = 760 min → C_net = 9880 − 760 = 9120.
+      expect(active!.expectedMinutes).toBe(9120);
 
       await cleanupTestData(app, tenant.id);
     });

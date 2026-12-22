@@ -94,7 +94,7 @@ function relief(
   shifts: Shift[],
   from: string,
   to: string,
-  opts: { bs?: string[]; claimed?: Set<string> } = {},
+  opts: { bs?: string[]; claimed?: Set<string>; referencesFromShifts?: boolean } = {},
 ) {
   const claimed = opts.claimed ?? new Set<string>();
   const planned = rosterPlannedNettoByDate(shiftRows(shifts), ADULT, TENANT_BREAK, from, to, TZ);
@@ -106,6 +106,10 @@ function relief(
     rangeEnd: D(to),
     tz: TZ,
     plannedNettoByDate: planned,
+    // Issue #1189: the month core passes its netto map as the reference weeks too.
+    referenceNettoByDate: opts.referencesFromShifts ? planned : new Map(),
+    holidayDateStrings: new Set(),
+    absences: [],
     bsPriority: bsDayPriority(new Set(opts.bs ?? []), TZ),
     claimed,
   });
@@ -199,10 +203,13 @@ describe("Issue #1142 - shiftBasedLeaveRelief() (pure contract)", () => {
     const without = closeEmployeeMonth(coreInput([])).expectedMinutes;
     const withLeave = closeEmployeeMonth(coreInput(leave)).expectedMinutes;
     expect(without).toBe(6375);
-    expect(withLeave).toBe(3585);
+    // Issue #1189: the unplanned Fri 13. and Mon 16. take the usual 480, Tue 17./Wed 18. 270.
+    expect(withLeave).toBe(3480);
 
-    const r = relief(SB_25_4_MO_DI_MI_FR, leave, roster, nov(1), nov(30));
-    expect(r.creditMinutes).toBe(2790);
+    const r = relief(SB_25_4_MO_DI_MI_FR, leave, roster, nov(1), nov(30), {
+      referencesFromShifts: true,
+    });
+    expect(r.creditMinutes).toBe(2895);
     expect(r.creditMinutes).toBe(without - withLeave);
     expect(r.creditMinutesWithoutNoShiftFallback).toBe(915);
   });

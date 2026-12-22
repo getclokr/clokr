@@ -86,7 +86,8 @@ FULL calendar month)` (Ø-Methode; a half day reduces by half; one `Math.round()
   never read as hours for `FLEXTIME`. Months closed before the fix keep their figures;
   `scripts/audit-1133-flextime-holiday-soll.ts` lists them read-only, corrections only via #599.
 - **SHIFT_BASED sick without a roster (Issue #1136).** A ROSTER-basis leave row (SICK, SICK_CHILD,
-  SPECIAL) on a day WITHOUT a planned shift relieves the contractual Ø-day on a usual workday of the
+  SPECIAL) on a day WITHOUT a planned shift relieves the LOST time of that day (Issue #1189, next
+  bullet; before v2.2.0 the contractual Ø-day) on a usual workday of the
   `usualWorkDays` Angabe and 0 on any other day; with an empty Angabe the vacation contract-week
   distribution applies (`leaveDaysPerWeek`). A planned shift keeps its netto, a half day halves either
   value, and a week never relieves more than its contract Soll (`capToWeekContractRoom`). Decided only
@@ -106,6 +107,26 @@ FULL calendar month)` (Ø-Methode; a half day reduces by half; one `Math.round()
   a full day) and a day without a planned shift. Display only, never stored; week Soll, to-date pair,
   saldo and Monatsabschluss keep C_net. Pinned by `dashboard-today-soll-1188.test.ts` and
   `close-employee-month-roster-goal-1188.test.ts`.
+- **SHIFT_BASED holiday and lost time (Issues #1187, #1189).** A holiday at the work location
+  (§ 2 Abs. 1 EFZG) and an approved sick-type day without a planned shift (§ 4 Abs. 1 EFZG) take the
+  LOST working time off the contract Soll. ONE ranking, `shiftBasedLostDayMinutes()`
+  (`contexts/working-time-account/shift-based-leave-credit.ts`): the planned shift netto of the day;
+  else, with a `usualWorkDays` Angabe, the Angabe ALONE decides the usual weekdays (any other weekday
+  0; a usual one the mean netto of that weekday over the 13 weeks before, else the contract Ø-day);
+  without an Angabe the same mean, else 0 when the reference weeks (before the day's own ISO week)
+  hold any planned shift, else the Ø-day with the #1136 contract-week distribution (never Sunday).
+  The window is defined once, `usualNettoReferenceRange()`; EVERY caller of `closeEmployeeMonth`
+  passes `referenceShifts` (gate `shift-reference-callers-1187.test.ts`). A holiday comes FIRST: it
+  is claimed into `sbClaimed` before leave and absence rows, so vacation, sickness and
+  Überstundenausgleich do not relieve (or withdraw) that day a second time; a Berufsschultag keeps
+  its priority (#1080). Week cap „Feiertag + Abwesenheiten <= Vertrag der Woche“: holiday relief and
+  the sick no-shift value give way to vacation credits, planned sick netto, Absence rows and the
+  Berufsschule share. Live SHIFT_BASED callers pass the month's holidays and their roster proration
+  skips holiday shifts like R; the roster Planungs-Soll takes the holiday relief in
+  `contractSollMinutesByEmp` only, never in the leave column. 24./31.12. are no holidays here;
+  Issue #1191 (same release) handles the company rules. Closed months keep their figures;
+  `scripts/audit-1187-shift-lost-time.ts` lists them read-only (from `shiftLostTime`, a diagnostic no
+  production writer reads), corrections only via #599.
 - **Divergent legacy rows MUST NOT be "corrected" (Phase 95b, D-01).** Surface them with
   `pnpm --filter @clokr/api exec tsx scripts/audit-workdays-vs-day-hours.ts` — then leave them
   alone. `workDays` is the source of truth for leave consumption (`calculateWorkDays`) and pro-rata

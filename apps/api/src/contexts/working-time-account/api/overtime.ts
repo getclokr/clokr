@@ -45,6 +45,7 @@ import {
   toCloseMonthApprovedLeave,
   resolveMonthContract,
 } from "../close-employee-month"; // Phase 76.26 — shared saldo core
+import { usualNettoReferenceRange } from "../shift-based-leave-credit"; // Issues #1187 / #1189
 import { findMissingWorkdays } from "../find-missing-workdays"; // Phase 76.26 — gap detector
 import { getDeferredMonthCloseState } from "../deferred-month-close"; // Phase 292 (#292)
 import { computeMonthSaldo } from "../month-saldo"; // §615 Team-Zeiten display fix
@@ -1566,6 +1567,18 @@ export async function overtimeRoutes(app: FastifyInstance) {
         closeMonthHolidaysByEmployee.get(employeeId)?.keys() ?? [],
       );
 
+      // Issues #1187 / #1189 - the reference weeks before the month (SHIFT_BASED only).
+      const referenceRange = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+      const referenceShifts =
+        scheduleType === "SHIFT_BASED"
+          ? await getShiftsInRange(
+              app.prisma,
+              employeeScopeFor(access, { employeeId }),
+              referenceRange.from,
+              referenceRange.to,
+            )
+          : [];
+
       // Pre-fetch all collections needed by closeEmployeeMonth.
       // Queries are byte-identical to those in the removed inline block.
       const [closeEntries, closeShifts, closeApprovedLeave, closeAbsences] = await Promise.all([
@@ -1650,6 +1663,7 @@ export async function overtimeRoutes(app: FastifyInstance) {
           startTime: sh.startTime,
           endTime: sh.endTime,
         })),
+        referenceShifts,
         // Issue #220: the shared mapper also derives isOvertimeCompensation from
         // LeaveType.code — never inline it, see toCloseMonthApprovedLeave's doc block.
         approvedLeave: toCloseMonthApprovedLeave(closeApprovedLeave),

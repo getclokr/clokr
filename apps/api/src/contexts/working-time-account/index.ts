@@ -148,6 +148,12 @@ export {
   toCloseMonthApprovedLeave,
 } from "./close-employee-month";
 export type { BsDayPriority, ShiftBasedLeaveRelief } from "./close-employee-month";
+// Issues #1187 / #1189 - pure, no Prisma: the one lost-time ranking and reference window.
+export {
+  shiftBasedLostDayMinutes,
+  usualNettoReferenceRange,
+  USUAL_NETTO_LOOKBACK_WEEKS,
+} from "./shift-based-leave-credit";
 export { fetchCloseMonthData } from "./close-month-data";
 // Phase 101B plan 04 moved these here out of time-tracking/api/time-entries.ts (Arbeitszeitkonto
 // subject matter in a Zeiterfassung route file — owner Nebenbefund, measured cycle-neutral).

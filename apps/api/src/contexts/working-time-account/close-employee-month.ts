@@ -107,7 +107,12 @@ import {
   computeDailySollMinutes,
   normalizeUnterrichtsMinutenByDow,
 } from "./vocational-school-saldo";
-import { capToWeekContractRoom, shiftBasedLeaveCreditByDate } from "./shift-based-leave-credit"; // Issue #429 (D-06), #1136 (D-05)
+import {
+  capToWeekContractRoom, // Issue #1136 (D-05)
+  shiftBasedLeaveCreditByDate, // Issue #429 (D-06)
+  shiftBasedLostDayMinutes, // Issues #1187 / #1189 - the one lost-time ranking
+  usualNettoReferenceRange, // Issues #1187 / #1189 - the one reference window
+} from "./shift-based-leave-credit";
 import type { ScheduleType } from "@clokr/db";
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -154,6 +159,14 @@ export type CloseMonthInput = {
     startTime: string;
     endTime: string;
   }>;
+  /**
+   * Issues #1187 / #1189 - planned, non-deleted shifts of every salon in
+   * `usualNettoReferenceRange(monthFirstDay)`: the reference weeks a SHIFT_BASED holiday or unplanned
+   * sick day is priced with. Entries dated on or after `monthFirstDay` are ignored (`shifts` covers
+   * those). Absent reads as "no reference weeks", i.e. the contract average day. Optional in the type
+   * only so the pure-core unit fixtures stay as they are.
+   */
+  referenceShifts?: Array<{ date: Date; startTime: string; endTime: string }>;
   approvedLeave: Array<{
     startDate: Date;
     endDate: Date;
@@ -178,7 +191,9 @@ export type CloseMonthInput = {
      *     (`leaveDaysPerWeek` × weeklyHours ÷ contract days), roster-independent.
      *   - `"ROSTER"`: the type only pays hours that were actually planned (Lohnausfallprinzip,
      *     § 4 EFZG / § 616 BGB) — the day's rostered shift netto minutes. Issue #1136: on a day
-     *     WITHOUT a planned shift the contractual O-day on a usual workday of the Angabe, else 0.
+     *     WITHOUT a planned shift on a usual workday of the Angabe the lost time of that day
+     *     (`shiftBasedLostDayMinutes`, Issue #1189; 0 for a weekday the roster of the weeks before
+     *     never used), else 0.
      * Read only by the SHIFT_BASED branch; every other schedule type ignores it.
      */
     creditBasis: LeaveCreditBasis;
@@ -263,6 +278,22 @@ export type CloseMonthInput = {
 // Re-export so amount-site callers/tests have a single import surface.
 export { computeDailySollMinutes };
 
+/** The diagnostic {@link CloseMonthResult.shiftLostTime} (Issues #1187 / #1189). */
+export type ShiftLostTime = {
+  holidays: Array<{ date: string; minutes: number }>;
+  holidayReliefMinutes: number;
+  sollReliefDeltaMinutes: number;
+  balanceDeltaMinutes: number;
+};
+
+/** A fresh empty diagnostic (never a shared object: a result belongs to its caller). */
+const noShiftLostTime = (): ShiftLostTime => ({
+  holidays: [],
+  holidayReliefMinutes: 0,
+  sollReliefDeltaMinutes: 0,
+  balanceDeltaMinutes: 0,
+});
+
 export type CloseMonthResult = {
   // SaldoSnapshot field values (caller writes to DB)
   workedMinutes: number;
@@ -326,6 +357,19 @@ export type CloseMonthResult = {
    */
   rosterGoalMinutes: number;
 
+  /**
+   * Issues #1187 / #1189 - SHIFT_BASED only, diagnostic: what the holiday relief and the lost-time
+   * value of an unplanned sick day change against the v2.1.1 rule (no holiday relief, contract
+   * average day for the no-shift day) over the SAME input. `holidays` are the holidays the current
+   * rule relieves, with their minutes (0 = absences already fill the week);
+   * `sollReliefDeltaMinutes` = C_net of v2.1.1 minus C_net now, `balanceDeltaMinutes` = balance
+   * now minus balance of v2.1.1 (both including the Überstundenausgleich withdrawal of their rule,
+   * which a holiday on such a day changes; account corrections cancel out). Read by
+   * `scripts/audit-1187-shift-lost-time.ts`; no production writer consumes it. Empty and zero for
+   * every other schedule type, for a no-contract month and for an early return.
+   */
+  shiftLostTime: ShiftLostTime;
+
   // Gap detection results (for warning UX in 76.28)
   gaps: WorkdayGap[];
   coveredDates: Set<string>;
@@ -357,10 +401,13 @@ export type LeaveCreditBasis = "CONTRACT" | "ROSTER";
  *     - SPECIAL (Sonderurlaub) — § 616 BGB: pay for a short hindrance during planned work time.
  *     A day WITH a planned shift relieves that shift's netto (a planned shift always wins; a half
  *     day halves it). Issue #1136 (owner decision 26.11.2026): a day WITHOUT a planned shift
- *     relieves the contractual O-day (weeklyHours / contract days) when the day is a usual workday
- *     of the schedule's Angabe (`usualWorkDays`), and 0 on any other day; with an empty Angabe the
- *     vacation contract-week distribution applies (`leaveDaysPerWeek`, never more than the week's
- *     contract days), a half day halves either value. Reason: Phorest is not reliably maintained
+ *     relieves the lost time of that day when it is a usual workday of the schedule's Angabe
+ *     (`usualWorkDays`), and 0 on any other day. Issue #1189: the lost time is the mean planned
+ *     netto of that weekday over the 13 preceding weeks; where the weeks before hold planned shifts
+ *     but none on that weekday it is not a usual day (0); without any planned shift in them the
+ *     contractual O-day (weeklyHours / contract days) - `shiftBasedLostDayMinutes`. With an empty
+ *     Angabe the vacation contract-week distribution applies (`leaveDaysPerWeek`, never more than
+ *     the week's contract days), a half day halves either value. Reason: Phorest is not reliably maintained
  *     for absences, so the approved request is the source - an approved sick day must not have to
  *     be worked in (§§ 3, 4 EFZG). The no-shift value comes from the same two kernels as the
  *     CONTRACT credit (`leaveDaysPerWeek` + `shiftBasedLeaveCreditByDate`), never re-derived.
@@ -536,6 +583,8 @@ export function monthlyHoursMonthSollMinutes(input: {
     birthDate: null,
     entries: [],
     shifts: [],
+    // Issues #1187 / #1189: MONTHLY_HOURS never reads shifts, so there are no reference weeks.
+    referenceShifts: [],
     approvedLeave: toCloseMonthApprovedLeave(input.leave),
     absences: input.absences.map((ab) => ({
       startDate: ab.startDate,
@@ -700,10 +749,18 @@ export type ShiftBasedLeaveRelief = {
   creditMinutesWithoutNoShiftFallback: number;
   /** Σ over the OVERTIME_COMP rows of what they relieved (the Issue #220 withdrawal). */
   overtimeCompensationMinutes: number;
+  /** Issue #1187 - the Soll relief of the holidays, the sum of `holidayReliefByDate`. */
+  holidayMinutes: number;
+  /**
+   * Issue #1187 - per relieving holiday date what it takes off the Soll (rounded once per date; 0
+   * when absences already fill the week). A holiday on a non-usual day without a shift is not listed.
+   */
+  holidayReliefByDate: ReadonlyMap<string, number>;
 };
 
 /**
- * Issue #1142 - the ONE SHIFT_BASED leave relief: what a person's approved leave takes off the
+ * Issue #1142 - the ONE SHIFT_BASED leave relief: what a person's approved leave - and, since
+ * Issue #1187, the holidays at their work location - takes off the
  * SHIFT_BASED contract Soll of `[rangeStart, rangeEnd]`. `closeEmployeeMonth` and the roster
  * Planungs-Soll (`GET /shifts/week`, reached through `index.ts`) both call it, so the two Soll
  * figures cannot drift apart.
@@ -713,6 +770,23 @@ export type ShiftBasedLeaveRelief = {
  * pre-seed it (the roster seeds holidays and earlier rows). `plannedNettoByDate` is the person's
  * `rosterPlannedNettoByDate()` over the same range. The rounding happens once per row, as before
  * the move.
+ *
+ * Issue #1187: `holidayDateStrings` are the holidays at the work location. A holiday comes FIRST
+ * (§ 3 Abs. 2 BUrlG, § 4 Abs. 2 EFZG - the holiday causes the loss, not the leave or sickness): it
+ * takes the lost time of its day (`shiftBasedLostDayMinutes`) and claims the date before any leave
+ * row, and the caller's absence rows find it claimed. A recorded "übliche Arbeitstage" Angabe alone
+ * decides which weekdays are usual. Only WITHOUT an Angabe a weekday without any planned shift in
+ * the 13 weeks before, while the weeks before the day's own hold other shifts, is not a usual day:
+ * its lost time is 0, so it is neither relieved nor a candidate (holiday and sick day alike).
+ * `referenceNettoByDate` is the netto per day
+ * of the person's planned shifts including the reference weeks (`usualNettoReferenceRange`).
+ * `absences` are the rows the CALLER books: they are only read here to know how much of each week
+ * is already relieved, never credited. Per ISO week-part, holiday relief and the no-shift sick
+ * fallback give way so that "holiday + absences <= contract Soll of the week".
+ *
+ * `reliefRule: "V2_1_1"` is for the diagnostic `shiftLostTime` ONLY (never for a result figure):
+ * the rule before Issues #1187 / #1189 - no holiday relief, the contract average day for a
+ * no-shift day, and a week room that knows only the CONTRACT credits and the planned netto.
  */
 export function shiftBasedLeaveRelief(input: {
   approvedLeave: CloseMonthInput["approvedLeave"];
@@ -722,8 +796,12 @@ export function shiftBasedLeaveRelief(input: {
   rangeEnd: Date;
   tz: string;
   plannedNettoByDate: ReadonlyMap<string, number>;
+  referenceNettoByDate: ReadonlyMap<string, number>;
+  holidayDateStrings: ReadonlySet<string>;
+  absences: CloseMonthInput["absences"];
   bsPriority: BsDayPriority;
   claimed: Set<string>;
+  reliefRule?: "CURRENT" | "V2_1_1";
 }): ShiftBasedLeaveRelief {
   const {
     approvedLeave,
@@ -733,9 +811,13 @@ export function shiftBasedLeaveRelief(input: {
     rangeEnd,
     tz,
     plannedNettoByDate,
+    referenceNettoByDate,
+    holidayDateStrings,
+    absences,
     bsPriority,
     claimed,
   } = input;
+  const beforeLostTime = input.reliefRule === "V2_1_1";
   const rangeStartStr = dateStrInTz(rangeStart, tz);
   const rangeEndStr = dateStrInTz(rangeEnd, tz);
   let overtimeCompensationMinutes = 0;
@@ -749,8 +831,8 @@ export function shiftBasedLeaveRelief(input: {
   // per-row loop below is UNCHANGED in shape (sortForDedup, claimed dedup,
   // Math.round-per-row, OVERTIME_COMP withdrawal, claimDays) — only where a row's credit
   // comes from has changed (a lookup into this map, not a fresh per-row calculation).
-  // See shift-based-leave-credit.ts's own docblock for the algorithm and D-05's "no holidays
-  // on this side" reasoning.
+  // See shift-based-leave-credit.ts's own docblock for the algorithm and why the vacation week
+  // count takes no holidays (the holidays relieve the Soll on their own, Issue #1187).
   const contractWorkDaysPerWeek = contractWorkDaysPerWeekFrom(
     schedule as { contractWorkDaysPerWeek?: number | null; workDays?: number[] | null },
     defaultWorkDays ?? null,
@@ -759,8 +841,9 @@ export function shiftBasedLeaveRelief(input: {
     schedule as { type?: string | null; usualWorkDays?: number[] | null },
   );
   const sbLeaveCreditByDate = shiftBasedLeaveCreditByDate(
-    // Full, unclipped startDate/endDate (D-07) — clipping happens inside. D-05: EMPTY
-    // holiday set on the saldo side (see shift-based-leave-credit.ts's docblock).
+    // Full, unclipped startDate/endDate (D-07) — clipping happens inside. NO statutory holidays
+    // in this week count: since Issue #1187 a holiday relieves its lost time by itself and claims
+    // its date before the rows below (see shift-based-leave-credit.ts's docblock).
     // Issue #429 audit: only CONTRACT-basis rows count toward the contract week; a sick day
     // must not turn a fragment into a whole week or shift the week's shares. Phase 436 (D-03):
     // the contract-week count honours the Angabe for fragment weeks exactly like entitlement.
@@ -772,8 +855,8 @@ export function shiftBasedLeaveRelief(input: {
       // Issue #448 (D-03): a Berufsschultag is excluded from the per-week day count and
       // distribution exactly like a holiday would be — this is what makes a Mo-Fr leave row
       // spanning a BS Tuesday credit the SAME 4 days, with the SAME per-date share, as two
-      // separate rows priced around the BS date (the D-03 equivalence oracle). D-05's "no
-      // statutory holidays on this side" is unaffected — this Set carries ONLY Berufsschultage.
+      // separate rows priced around the BS date (the D-03 equivalence oracle). This Set carries
+      // ONLY Berufsschultage, no statutory holidays.
       bsPriority.dates,
       usualWorkDays,
     ),
@@ -785,23 +868,66 @@ export function shiftBasedLeaveRelief(input: {
   );
 
   // Issue #1136 (owner decision 26.11.2026) - a ROSTER-basis row (sick, Sonderurlaub) on a day
-  // WITHOUT a planned shift relieves the contractual O-day when the day is a usual workday of
-  // the Angabe (a non-usual day stays 0, even if the person occasionally works on it); with an
-  // empty Angabe the vacation contract-week distribution applies. Phorest is not reliably
-  // maintained for absences, so the approved request is the source. The candidates are priced by
-  // the SAME two kernels the CONTRACT credit uses, with the same arguments, so the O-day, the
-  // Angabe, the Berufsschule exclusion and the per-week-part cap are not re-derived here.
+  // WITHOUT a planned shift relieves the day when it is a usual workday of the Angabe (a non-usual
+  // day stays 0, even if the person occasionally works on it); with an empty Angabe the vacation
+  // contract-week distribution applies, and a weekday the reference weeks' roster never used is not
+  // usual either (`lostMinutes` below is 0). Phorest is not reliably maintained for absences, so the
+  // approved request is the source. The candidates are priced by the SAME two kernels the CONTRACT
+  // credit uses, so the Angabe, the Berufsschule exclusion and the per-week-part cap are not
+  // re-derived here. The value of a day is its lost time (Issue #1189), not the contract average.
   // Candidate rows keep the ROSTER rows' full, unclipped dates (like #429 D-07 for vacation) so a
   // week straddling a month is counted once across both months; a date outside the Soll range
   // (planned status unknown there) only shapes the week count and is never credited here.
   const fallbackCandidates: Array<{ startDate: Date; endDate: Date; halfDay: boolean }> = [];
   const fallbackCandidateDates = new Set<string>();
+  const weeklyHours = Number(schedule.weeklyHours ?? 0);
+  const contractAverageDayMinutes =
+    contractWorkDaysPerWeek > 0 ? (weeklyHours * 60) / contractWorkDaysPerWeek : 0;
+  // The lost time of a day. 0 = not a usual day (outside the Angabe, or - without one - the
+  // reference weeks have a roster but never this weekday): nothing is lost, so the day is no
+  // candidate at all (a candidate would take a share of the contract week).
+  const lostMinutes = (dateStr: string) =>
+    beforeLostTime
+      ? contractAverageDayMinutes
+      : shiftBasedLostDayMinutes({
+          dateStr,
+          usualWorkDays,
+          plannedNettoByDate,
+          referenceNettoByDate,
+          contractAverageDayMinutes,
+        });
+
+  // Issue #1187 - the holidays, BEFORE any leave row. A holiday with a planned shift loses that
+  // shift (any weekday); without one only a usual day loses working time (a day of the Angabe; empty
+  // Angabe: any day but Sunday, the #1136 rule, and not a weekday the reference weeks' roster never
+  // used) and joins the same candidate list as the no-shift sick days. A Berufsschultag keeps its
+  // priority (#1080). The 24./31.12. company rules are not holidays here; Issue #1191 handles them.
+  const relievingHolidays = new Set<string>();
+  const plannedHolidayNetto = new Map<string, number>();
+  for (const dateStr of beforeLostTime ? [] : [...holidayDateStrings].sort()) {
+    if (dateStr < rangeStartStr || dateStr > rangeEndStr) continue;
+    if (bsPriority.blocks(dateStr, claimed)) continue;
+    const planned = plannedNettoByDate.get(dateStr);
+    if (planned !== undefined) {
+      plannedHolidayNetto.set(dateStr, planned);
+    } else {
+      const day = new Date(dateStr + "T00:00:00Z");
+      const dow = day.getUTCDay();
+      const usual = usualWorkDays.length > 0 ? usualWorkDays.includes(dow) : dow !== 0;
+      if (!usual || lostMinutes(dateStr) <= 0) continue; // nothing lost, nothing claimed
+      fallbackCandidates.push({ startDate: day, endDate: day, halfDay: false });
+      fallbackCandidateDates.add(dateStr);
+    }
+    relievingHolidays.add(dateStr);
+  }
+
   // Per date: true when EVERY ROSTER row covering a PLANNED day is a half day (its planned
   // relief is then halved) - feeds the week-room accounting below.
   const plannedRosterAllHalf = new Map<string, boolean>();
   for (const lr of approvedLeave) {
     if (lr.creditBasis !== "ROSTER") continue;
     iterateDaysInTz(lr.startDate, lr.endDate, tz, (dow, dateStr) => {
+      if (relievingHolidays.has(dateStr)) return; // the holiday has the day
       const inSollRange = dateStr >= rangeStartStr && dateStr <= rangeEndStr;
       if (inSollRange && plannedNettoByDate.has(dateStr)) {
         // a planned shift always wins
@@ -812,44 +938,117 @@ export function shiftBasedLeaveRelief(input: {
         return;
       }
       if (usualWorkDays.length > 0 && !usualWorkDays.includes(dow)) return; // D-01 / GA-3
+      if (lostMinutes(dateStr) <= 0) return; // the roster never used this weekday
       const day = new Date(dateStr + "T00:00:00Z");
       fallbackCandidates.push({ startDate: day, endDate: day, halfDay: lr.halfDay });
       if (inSollRange) fallbackCandidateDates.add(dateStr);
     });
   }
-  const rosterNoShiftRaw = shiftBasedLeaveCreditByDate(
+  const givingWayRaw = shiftBasedLeaveCreditByDate(
     leaveDaysPerWeek(fallbackCandidates, contractWorkDaysPerWeek, bsPriority.dates, usualWorkDays),
     contractWorkDaysPerWeek,
     schedule,
     rangeStart,
     rangeEnd,
     tz,
+    lostMinutes,
   );
-  // Issue #1136 (D-05, GA-2): a week never relieves more than its contract Soll, also when the
-  // sick days mix with vacation rows or planned-shift relief. The cap binds the FALLBACK only -
-  // the CONTRACT credits and the planned netto (D-03) stay exactly as they are; a date that is
-  // both a fallback candidate and covered by a CONTRACT row counts on the fallback side.
+  for (const [dateStr, netto] of plannedHolidayNetto) givingWayRaw.set(dateStr, netto);
+
+  // Issue #1136 (D-05, GA-2) / #1187: a week never relieves more than its contract Soll ("holiday +
+  // absences <= contract of the week"). Only the holiday relief and the no-shift sick fallback give
+  // way - the CONTRACT credits, the planned sick netto (D-03), the absence rows and the
+  // Berufsschule stay as they are. `relievedByDate` is that "stays as it is" part. It only measures;
+  // nothing here is booked.
   const relievedByDate = new Map<string, number>();
+  const addRelieved = (dateStr: string, minutes: number) =>
+    relievedByDate.set(dateStr, (relievedByDate.get(dateStr) ?? 0) + minutes);
+
+  // Every Berufsschultag of the range: its row takes the contract share off the Soll (and the BBiG
+  // credit puts the school time back), so that share is already relieved.
+  const schoolDays = new Set(
+    [...bsPriority.dates].filter((d) => d >= rangeStartStr && d <= rangeEndStr),
+  );
+
+  // CONTRACT credits and the planned sick netto.
   iterateDaysInTz(rangeStart, rangeEnd, tz, (_dow, dateStr) => {
-    if (fallbackCandidateDates.has(dateStr) || bsPriority.dates.has(dateStr)) return;
+    if (fallbackCandidateDates.has(dateStr) || relievingHolidays.has(dateStr)) return;
+    if (bsPriority.dates.has(dateStr)) return;
     const contractCredit = sbLeaveCreditByDate.get(dateStr);
     if (contractCredit !== undefined) {
-      relievedByDate.set(dateStr, contractCredit);
+      addRelieved(dateStr, contractCredit);
       return;
     }
     const half = plannedRosterAllHalf.get(dateStr);
     if (half !== undefined) {
-      relievedByDate.set(dateStr, (plannedNettoByDate.get(dateStr) ?? 0) * (half ? 0.5 : 1));
+      addRelieved(dateStr, (plannedNettoByDate.get(dateStr) ?? 0) * (half ? 0.5 : 1));
     }
   });
-  const rosterNoShiftCreditByDate = capToWeekContractRoom(
-    rosterNoShiftRaw,
+
+  // Absence rows (not under v2.1.1, whose week room did not know them), priced in the claim order of the booking loop in closeEmployeeMonth: after the
+  // holidays and every leave row, sortForDedup order, Berufsschultage excluded. Priced per ISO
+  // week-part, the granularity of the cap.
+  const capClaimed = new Set([...claimed, ...relievingHolidays]);
+  for (const lr of approvedLeave) {
+    const from = lr.startDate < rangeStart ? rangeStart : lr.startDate;
+    const to = lr.endDate > rangeEnd ? rangeEnd : lr.endDate;
+    if (from <= to) bsPriority.claim(from, to, capClaimed);
+  }
+  for (const ab of beforeLostTime ? [] : sortForDedup(absences)) {
+    const from = ab.startDate < rangeStart ? rangeStart : ab.startDate;
+    const to = ab.endDate > rangeEnd ? rangeEnd : ab.endDate;
+    if (from > to) continue;
+    if (!bsPriority.yields(ab)) {
+      iterateDaysInTz(from, to, tz, (_dow, dateStr) => schoolDays.add(dateStr));
+      continue;
+    }
+    const weekParts = new Map<string, { first: string; last: string }>();
+    iterateDaysInTz(from, to, tz, (dow, dateStr) => {
+      const monday = new Date(Date.parse(dateStr + "T00:00:00Z") - ((dow + 6) % 7) * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      const part = weekParts.get(monday);
+      if (part) part.last = dateStr;
+      else weekParts.set(monday, { first: dateStr, last: dateStr });
+    });
+    for (const { first, last } of weekParts.values()) {
+      addRelieved(
+        first,
+        calcLeaveAbsenceMinutesTz(
+          schedule,
+          new Date(first + "T00:00:00Z"),
+          new Date(last + "T00:00:00Z"),
+          tz,
+          { halfDay: Boolean(ab.halfDay), excludeHolidays: bsPriority.exclusion(capClaimed) },
+        ),
+      );
+    }
+    bsPriority.claim(from, to, capClaimed);
+  }
+  for (const dateStr of beforeLostTime ? [] : schoolDays) {
+    const day = new Date(dateStr + "T00:00:00Z");
+    addRelieved(dateStr, calcLeaveAbsenceMinutesTz(schedule, day, day, tz));
+  }
+
+  const givingWayByDate = capToWeekContractRoom(
+    givingWayRaw,
     relievedByDate,
     schedule,
     rangeStart,
     rangeEnd,
     tz,
   );
+
+  // Issue #1187: the holiday relief, rounded once per date; its dates are then claimed so no leave
+  // or absence row relieves them again.
+  let holidayMinutes = 0;
+  const holidayReliefByDate = new Map<string, number>();
+  for (const dateStr of relievingHolidays) {
+    const minutes = Math.round(givingWayByDate.get(dateStr) ?? 0);
+    holidayReliefByDate.set(dateStr, minutes);
+    holidayMinutes += minutes;
+    claimed.add(dateStr);
+  }
 
   let creditMinutes = 0;
   // Issue #1136 (GA-5): the same loop without the no-shift fallback = the pre-#1136 rule, kept
@@ -864,8 +1063,8 @@ export function shiftBasedLeaveRelief(input: {
     // mechanism, now applied to the per-date credit map instead of to avgWorkMinutesCore).
     // Issue #429 audit: a ROSTER-basis row (sick, Sonderurlaub) relieves the day's planned
     // shift netto (half of it for a half day) — § 4 EFZG. Issue #1136: on a day WITHOUT a
-    // planned shift it takes the contractual O-day fallback instead of 0 (see
-    // rosterNoShiftCreditByDate above; a planned shift always wins). The same first-claim
+    // planned shift it takes the lost-time fallback instead of 0 (see givingWayByDate
+    // above; a planned shift always wins). The same first-claim
     // rule applies to both bases, so a mixed sick + vacation day is reduced once.
     // Issue #448 (D-03): a Berufsschultag contributes NO leave credit either — it is type-
     // agnostic, so this skip covers BOTH credit bases (the CONTRACT lookup above already
@@ -879,7 +1078,7 @@ export function shiftBasedLeaveRelief(input: {
         const planned = plannedNettoByDate.get(dateStr);
         // The fallback map is already halved for a half day by the kernel - never halve twice.
         if (planned !== undefined) plannedPart += planned * (lr.halfDay ? 0.5 : 1);
-        else fallbackPart += rosterNoShiftCreditByDate.get(dateStr) ?? 0;
+        else fallbackPart += givingWayByDate.get(dateStr) ?? 0;
       } else {
         plannedPart += sbLeaveCreditByDate.get(dateStr) ?? 0;
       }
@@ -900,6 +1099,8 @@ export function shiftBasedLeaveRelief(input: {
     creditMinutes,
     creditMinutesWithoutNoShiftFallback,
     overtimeCompensationMinutes,
+    holidayMinutes,
+    holidayReliefByDate,
   };
 }
 
@@ -918,8 +1119,11 @@ export function shiftBasedLeaveRelief(input: {
  *   - General absence subtraction from netExpected: DONE for non-SHIFT (Issue #433:
  *     MONTHLY_HOURS joined this loop too, no longer excluded)
  *   - SHIFT_BASED leave credit: Issue #429 — derived from shiftBasedLeaveCreditByDate()
- *     (contract-based, via leaveDaysPerWeek()), which passes an EMPTY holiday set (D-05) —
- *     SHIFT_BASED contract Soll stays un-holiday-reduced, exactly as before this change
+ *     (contract-based, via leaveDaysPerWeek(), without statutory holidays)
+ *   - SHIFT_BASED holidays and unplanned sick days (Issues #1187 / #1189): the contract Soll
+ *     (calcExpectedMinutesTz) takes no holidays; shiftBasedLeaveRelief() returns the lost time of
+ *     each holiday at the work location (§ 2 Abs. 1 EFZG) and of each sick day without a planned
+ *     shift (§ 4 Abs. 1 EFZG), which is subtracted from it
  *   - snapshotExpectedMinutes sentinel: SHIFT_BASED → C_net, else → netExpected
  *
  * @see CloseMonthInput for parameter documentation.
@@ -1004,6 +1208,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
         accountCorrectionMinutes: 0,
         rosterLeaveNoShift: { sollReliefMinutes: 0, balanceDeltaMinutes: 0 },
         rosterGoalMinutes: 0,
+        shiftLostTime: noShiftLostTime(),
         gaps: [],
         coveredDates: new Set<string>(),
       };
@@ -1317,6 +1522,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
   let shiftBalanceOverride: number | null = null;
   let rosterLeaveNoShift = { sollReliefMinutes: 0, balanceDeltaMinutes: 0 }; // Issue #1136
   let rosterGoalMinutes = 0; // Issue #1188
+  let shiftLostTime = noShiftLostTime(); // Issues #1187 / #1189 (diagnostic)
 
   if (scheduleType === "SHIFT_BASED") {
     // ── SHIFT_BASED branch ────────────────────────────────────────────────
@@ -1343,14 +1549,25 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     // and the roster proration stay bounded to effectiveEnd.
     const sollRangeEndStr = dateStrInTz(sollRangeEnd, tz);
     // Issue #1142: the netto per day is the ONE rosterPlannedNettoByDate() read, shared with the
-    // roster Planungs-Soll.
-    const plannedNettoByDate = rosterPlannedNettoByDate(
-      shifts,
+    // roster Planungs-Soll. Issues #1187 / #1189: it also covers the reference weeks before the
+    // input window - `referenceShifts` before monthFirstDay, `shifts` from it on, so no shift can
+    // enter twice.
+    const monthFirstDayStr = dateStrInTz(monthFirstDay, tz);
+    const referenceNettoByDate = rosterPlannedNettoByDate(
+      [
+        ...(input.referenceShifts ?? []).filter(
+          (sh) => dateStrInTz(sh.date, tz) < monthFirstDayStr,
+        ),
+        ...shifts.filter((sh) => dateStrInTz(sh.date, tz) >= monthFirstDayStr),
+      ],
       employeeBreakShape,
       tenantBreakShape,
-      effectiveStartStr,
+      usualNettoReferenceRange(monthFirstDayStr).fromStr,
       sollRangeEndStr,
       tz,
+    );
+    const plannedNettoByDate = new Map(
+      [...referenceNettoByDate].filter(([dateStr]) => dateStr >= effectiveStartStr),
     );
     for (const [shDs, netto] of plannedNettoByDate) {
       // R is a to-date figure: shifts after the window end never count (the map above does).
@@ -1386,11 +1603,10 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     }
     rosterGoalMinutes = Math.round(shiftMinutes + halfDayRemainder);
 
-    // C_net = contract Ø-Methode Soll (via calcExpectedMinutesTz) minus leave/absence credits
-    // (Ausfallprinzip). VOCATIONAL_SCHOOL + source=PATTERN excluded from credit loop — handled
-    // via bsExpectedMinutes (D-06, Phase 63). Holiday credit included automatically by
-    // calcExpectedMinutesTz. No excludeHolidays passed (consistent with all four paths; see
-    // RESEARCH.md §2 "SHIFT_BASED leave credit excludeHolidays" row).
+    // C_net = contract Ø-Methode Soll (via calcExpectedMinutesTz, holidays not excluded there)
+    // minus leave/absence credits (Ausfallprinzip) and minus the holiday relief of Issue #1187
+    // (the lost time of each holiday at the work location). VOCATIONAL_SCHOOL + source=PATTERN
+    // excluded from credit loop — handled via bsExpectedMinutes (D-06, Phase 63).
     // Issue #447 (D-13): sollRangeEnd is the caller's monthEnd unless the exit day precedes
     // it, so the live roster proration keeps its full-month C_net for every still-employed
     // month and its period ends at the exit date otherwise.
@@ -1401,59 +1617,69 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     // two overlapping APPROVED rows is deducted exactly once. See sortForDedup/claimDays/
     // isBsAbsence doc block above for the full rationale (processing order, OPEN-01, and
     // why BS rows neither consume nor are excluded by this set).
-    const sbClaimed = new Set<string>();
+    // Issues #1187 / #1189: the leave/holiday relief and the absence loop form one closure, run
+    // for the current rule (the result figures) and once more for the v2.1.1 rule (the diagnostic
+    // `shiftLostTime` only), each with its own claimed set.
+    const relieve = (reliefRule: "CURRENT" | "V2_1_1") => {
+      const claimed = new Set<string>(); // sbClaimed of this run
+      const leave = shiftBasedLeaveRelief({
+        approvedLeave,
+        schedule,
+        defaultWorkDays: tenantConfig?.defaultWorkDays,
+        rangeStart: effectiveStart,
+        rangeEnd: sollRangeEnd,
+        tz,
+        plannedNettoByDate,
+        referenceNettoByDate,
+        holidayDateStrings,
+        absences,
+        bsPriority,
+        claimed, // the relieving holidays are claimed here, before the absence loop
+        reliefRule,
+      });
+      let absenceCredit = 0;
+      for (const ab of sortForDedup(absences)) {
+        // v1.8.27 (BS double-count fix): ALL absence types are credited here — including
+        // VOCATIONAL_SCHOOL / source=PATTERN. contractSoll (avgWorkMinutesCore) has NO BS
+        // awareness: it counts every {day}Hours>0 calendar day as a contracted workday,
+        // so a BS day that lands on a normal workday IS already inside contractSoll once
+        // (at the Ø-Method daily average). We therefore subtract that same Ø-Method day
+        // credit here, then re-add the precise BBiG-§15 slot credit via bsExpectedMinutes
+        // below — so each BS day's Soll appears EXACTLY ONCE (subtract-then-recredit).
+        // This makes the SHIFT_BASED branch symmetric with the non-SHIFT branch's
+        // `absenceMinutes` reduce (below), which never excluded BS days and was therefore
+        // never affected by the double-count. Previously this loop skipped
+        // VOCATIONAL_SCHOOL/PATTERN, leaving the BS day in contractSoll AND adding
+        // bsExpectedMinutes on top → inflated Soll/Ist (prod: 247:00 on a 38h contract).
+        //
+        // Phase 104 (D-15) BS-exclusion: a VOCATIONAL_SCHOOL/PATTERN row neither claims a
+        // day into claimed NOR is excluded by a day another row already claimed — see the
+        // isBsAbsence() doc block above. Every other absence participates in the same
+        // day-based dedup as approvedLeave.
+        const absStart = ab.startDate < effectiveStart ? effectiveStart : ab.startDate;
+        const absEnd = ab.endDate > sollRangeEnd ? sollRangeEnd : ab.endDate;
+        if (absStart > absEnd) continue;
+        // Issue #1080: a row of any code other than VOCATIONAL_SCHOOL gives way to a
+        // Berufsschultag (bsDayPriority) — the day's only Soll relief is the BS credit, so it is
+        // neither credited here nor claimed.
+        const yields = bsPriority.yields(ab);
+        const bs = isBsAbsence(ab);
+        absenceCredit += calcLeaveAbsenceMinutesTz(schedule, absStart, absEnd, tz, {
+          halfDay: Boolean(ab.halfDay),
+          excludeHolidays: yields ? bsPriority.exclusion(claimed) : bs ? undefined : claimed,
+        });
+        if (yields) bsPriority.claim(absStart, absEnd, claimed);
+        else if (!bs) claimDays(absStart, absEnd, tz, claimed);
+      }
+      return { leave, absenceCredit };
+    };
 
-    const sbLeave = shiftBasedLeaveRelief({
-      approvedLeave,
-      schedule,
-      defaultWorkDays: tenantConfig?.defaultWorkDays,
-      rangeStart: effectiveStart,
-      rangeEnd: sollRangeEnd,
-      tz,
-      plannedNettoByDate,
-      bsPriority,
-      claimed: sbClaimed,
-    });
+    const { leave: sbLeave, absenceCredit: sbAbsenceCredit } = relieve("CURRENT");
     const sbLeaveCredit = sbLeave.creditMinutes;
     // Issue #1136 (GA-5): the same sum without the no-shift fallback = the pre-#1136 rule, kept
     // only for the diagnostic `rosterLeaveNoShift` (read by the audit script).
     const sbLeaveCreditPre = sbLeave.creditMinutesWithoutNoShiftFallback;
     overtimeCompensationMinutes += sbLeave.overtimeCompensationMinutes;
-
-    let sbAbsenceCredit = 0;
-    for (const ab of sortForDedup(absences)) {
-      // v1.8.27 (BS double-count fix): ALL absence types are credited here — including
-      // VOCATIONAL_SCHOOL / source=PATTERN. contractSoll (avgWorkMinutesCore) has NO BS
-      // awareness: it counts every {day}Hours>0 calendar day as a contracted workday,
-      // so a BS day that lands on a normal workday IS already inside contractSoll once
-      // (at the Ø-Method daily average). We therefore subtract that same Ø-Method day
-      // credit here, then re-add the precise BBiG-§15 slot credit via bsExpectedMinutes
-      // below — so each BS day's Soll appears EXACTLY ONCE (subtract-then-recredit).
-      // This makes the SHIFT_BASED branch symmetric with the non-SHIFT branch's
-      // `absenceMinutes` reduce (below), which never excluded BS days and was therefore
-      // never affected by the double-count. Previously this loop skipped
-      // VOCATIONAL_SCHOOL/PATTERN, leaving the BS day in contractSoll AND adding
-      // bsExpectedMinutes on top → inflated Soll/Ist (prod: 247:00 on a 38h contract).
-      //
-      // Phase 104 (D-15) BS-exclusion: a VOCATIONAL_SCHOOL/PATTERN row neither claims a
-      // day into sbClaimed NOR is excluded by a day another row already claimed — see the
-      // isBsAbsence() doc block above. Every other absence participates in the same
-      // day-based dedup as approvedLeave.
-      const absStart = ab.startDate < effectiveStart ? effectiveStart : ab.startDate;
-      const absEnd = ab.endDate > sollRangeEnd ? sollRangeEnd : ab.endDate;
-      if (absStart > absEnd) continue;
-      // Issue #1080: a row of any code other than VOCATIONAL_SCHOOL gives way to a
-      // Berufsschultag (bsDayPriority) — the day's only Soll relief is the BS credit, so it is
-      // neither credited here nor claimed.
-      const yields = bsPriority.yields(ab);
-      const bs = isBsAbsence(ab);
-      sbAbsenceCredit += calcLeaveAbsenceMinutesTz(schedule, absStart, absEnd, tz, {
-        halfDay: Boolean(ab.halfDay),
-        excludeHolidays: yields ? bsPriority.exclusion(sbClaimed) : bs ? undefined : sbClaimed,
-      });
-      if (yields) bsPriority.claim(absStart, absEnd, sbClaimed);
-      else if (!bs) claimDays(absStart, absEnd, tz, sbClaimed);
-    }
 
     // C_net: contract Soll net of leave/absence credits (incl. the BS day's Ø-Method day
     // credit, subtracted above) + bsExpectedMinutes (the precise BBiG §15 BS slot credit).
@@ -1462,7 +1688,10 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     // Ø-Method day average (the common no-slot-override case) the two cancel and cNet is
     // unchanged by the BS day; when they differ (block-week / FIRST_LONG_DAY / duration slots)
     // cNet correctly reflects the §15 credit instead of the flat average.
-    const cNet = Math.max(0, contractSoll - sbLeaveCredit - sbAbsenceCredit) + bsExpectedMinutes;
+    const sbHolidayCredit = sbLeave.holidayMinutes; // Issue #1187
+    const cNet =
+      Math.max(0, contractSoll - sbLeaveCredit - sbAbsenceCredit - sbHolidayCredit) +
+      bsExpectedMinutes;
 
     // Pass W = workedMinutes (entries only) AND bsWorkedMinutes into calcShiftBasedSaldo.
     // bsExpectedMinutes is folded into C_net above (sets expectedMinutes = C_net so the stored
@@ -1489,7 +1718,8 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     // Issue #1136 (GA-5): the same saldo WITHOUT the no-shift fallback (the pre-#1136 rule), for the
     // audit's diagnostic figure only - nothing below reads anything but the difference.
     const cNetPre =
-      Math.max(0, contractSoll - sbLeaveCreditPre - sbAbsenceCredit) + bsExpectedMinutes;
+      Math.max(0, contractSoll - sbLeaveCreditPre - sbAbsenceCredit - sbHolidayCredit) +
+      bsExpectedMinutes;
     const sbSaldoPre = calcShiftBasedSaldo({
       contractSollMinutes: cNetPre,
       rosterMinutes: shiftMinutes,
@@ -1501,6 +1731,31 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       sollReliefMinutes:
         Math.round(sbSaldoPre.expectedMinutes) - Math.round(sbSaldo.expectedMinutes),
       balanceDeltaMinutes: Math.round(sbSaldo.balanceDelta) - Math.round(sbSaldoPre.balanceDelta),
+    };
+
+    // Issues #1187 / #1189: the same month under the v2.1.1 rule, for `shiftLostTime` only.
+    const before = relieve("V2_1_1");
+    const sbSaldoBefore = calcShiftBasedSaldo({
+      contractSollMinutes:
+        Math.max(0, contractSoll - before.leave.creditMinutes - before.absenceCredit) +
+        bsExpectedMinutes,
+      rosterMinutes: shiftMinutes,
+      workedMinutes: workedMinutes,
+      bsWorkedMinutes: bsWorkedMinutes,
+      rosterProration: input.rosterProration,
+    });
+    shiftLostTime = {
+      holidays: [...sbLeave.holidayReliefByDate]
+        .map(([date, minutes]) => ({ date, minutes }))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+      holidayReliefMinutes: sbLeave.holidayMinutes,
+      sollReliefDeltaMinutes:
+        Math.round(sbSaldoBefore.expectedMinutes) - Math.round(sbSaldo.expectedMinutes),
+      balanceDeltaMinutes:
+        Math.round(sbSaldo.balanceDelta) -
+        Math.round(sbLeave.overtimeCompensationMinutes) -
+        (Math.round(sbSaldoBefore.balanceDelta) -
+          Math.round(before.leave.overtimeCompensationMinutes)),
     };
 
     expectedMinutes = sbSaldo.expectedMinutes; // = C_net (stored in SaldoSnapshot — not R, D-07)
@@ -1753,6 +2008,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       ? { sollReliefMinutes: 0, balanceDeltaMinutes: 0 }
       : rosterLeaveNoShift,
     rosterGoalMinutes: isNoContractSchedule(schedule) ? 0 : rosterGoalMinutes,
+    shiftLostTime: isNoContractSchedule(schedule) ? noShiftLostTime() : shiftLostTime,
     gaps,
     coveredDates,
   };
@@ -1921,8 +2177,14 @@ export async function computeWeekProgress(
     ],
   );
 
+  // Issues #1187 / #1189: the one shift read also covers the reference weeks before the first piece.
   const weekShifts = anyPieceShiftBased
-    ? await getShiftsInRange(app.prisma, employeeScope, weekStart, weekEnd)
+    ? await getShiftsInRange(
+        app.prisma,
+        employeeScope,
+        usualNettoReferenceRange(pieces[0]!.start).from,
+        weekEnd,
+      )
     : [];
 
   // T2 rows already project to WorkLocationEntry's shape (employeeId/date/startTime + the field
@@ -1984,6 +2246,10 @@ export async function computeWeekProgress(
         (sh) => dateStrInTz(sh.date, tz) >= piece.start && dateStrInTz(sh.date, tz) <= piece.end,
       )
       .map((sh) => ({ date: sh.date, startTime: sh.startTime, endTime: sh.endTime }));
+    // Issues #1187 / #1189: everything before the piece - the core clips to its window.
+    const pieceReferenceShifts = weekShifts
+      .filter((sh) => dateStrInTz(sh.date, tz) < piece.start)
+      .map((sh) => ({ date: sh.date, startTime: sh.startTime, endTime: sh.endTime }));
 
     const sharedPieceInput = {
       employeeId,
@@ -1999,6 +2265,7 @@ export async function computeWeekProgress(
       breakOver9hOverride: employee.breakOver9hOverride ?? null,
       birthDate: employee.birthDate ?? null, // Issue #1056
       shifts: pieceShifts,
+      referenceShifts: pieceReferenceShifts,
       approvedLeave: approvedLeaveInput,
       absences: absencesInput,
       tenantConfig: tenantCfg,

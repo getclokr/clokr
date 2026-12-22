@@ -42,6 +42,8 @@ import {
   toCloseMonthApprovedLeave,
 } from "../src/contexts/working-time-account/close-employee-month";
 import { getActiveLeaveOverlapping } from "../src/contexts/absence";
+import { getShiftsInRange } from "../src/contexts/scheduling";
+import { usualNettoReferenceRange } from "../src/contexts/working-time-account/shift-based-leave-credit";
 import { loadBsSlotOverrides } from "../src/contexts/absence/load-bs-slot-overrides"; // Phase 76.31 — D-06 slot overrides
 
 // ── Exported pure helpers ────────────────────────────────────────────────────
@@ -413,6 +415,18 @@ export async function main(app: FastifyInstance, opts: BackfillOptions): Promise
               }),
             ]);
 
+            // Issues #1187 / #1189 - the reference weeks before the month (SHIFT_BASED only).
+            const referenceRange = usualNettoReferenceRange(dateStrInTz(monthFirstDay, tz));
+            const referenceShifts =
+              String(schedule.type ?? "") === "SHIFT_BASED"
+                ? await getShiftsInRange(
+                    app.prisma,
+                    { kind: "employee", employeeId: emp.id, tenantId: tenant.id },
+                    referenceRange.from,
+                    referenceRange.to,
+                  )
+                : [];
+
             // Phase 76.31 (D-06): load Employee + active-Pattern bsSlot* overrides.
             const { employeeSlots, patternSlots } = await loadBsSlotOverrides(
               app.prisma,
@@ -447,6 +461,7 @@ export async function main(app: FastifyInstance, opts: BackfillOptions): Promise
                 startTime: sh.startTime,
                 endTime: sh.endTime,
               })),
+              referenceShifts,
               approvedLeave: toCloseMonthApprovedLeave(approvedLeave),
               absences: absences.map((ab) => ({
                 startDate: ab.startDate,
@@ -545,6 +560,7 @@ export async function main(app: FastifyInstance, opts: BackfillOptions): Promise
                   startTime: sh.startTime,
                   endTime: sh.endTime,
                 })),
+                referenceShifts,
                 approvedLeave: toCloseMonthApprovedLeave(approvedLeave),
                 absences: absences.map((ab) => ({
                   startDate: ab.startDate,

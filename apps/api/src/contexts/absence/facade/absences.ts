@@ -190,6 +190,9 @@ export interface RosterSollAbsence {
   startDate: Date;
   endDate: Date;
   halfDay: boolean;
+  // Issue #1187: the saldo core's week cap reads both (Berufsschule priority).
+  type: LeaveTypeCode;
+  source: AbsenceSource;
 }
 
 /**
@@ -225,6 +228,8 @@ export async function getRosterSollAbsencesOverlapping(
       startDate: true,
       endDate: true,
       halfDay: true,
+      type: true,
+      source: true,
     },
   });
 }

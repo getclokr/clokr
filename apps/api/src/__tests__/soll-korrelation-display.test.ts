@@ -36,19 +36,6 @@ import { getHolidays } from "../contexts/platform/holidays";
 
 const TZ = "Europe/Berlin";
 
-/**
- * Find the ISO string of the Monday of the week that contains a specific
- * future date. Used to derive the test week for Feiertag test (Test 2).
- */
-function mondayOfWeekContaining(isoDate: string): string {
-  const d = new Date(isoDate + "T00:00:00Z");
-  const dow = d.getUTCDay(); // 0=Sun..6=Sat
-  const mondayOffset = dow === 0 ? -6 : 1 - dow;
-  const monday = new Date(d);
-  monday.setUTCDate(monday.getUTCDate() + mondayOffset);
-  return monday.toISOString().slice(0, 10);
-}
-
 // ── Shared AZUBI schedule (38h, Mon–Fri) ─────────────────────────────────────
 // 38h/5-day = 7.6h/day = 456 min/day
 // Full week Soll (Ø-Methode): 38×60×5/5 = 2280 min
@@ -77,45 +64,13 @@ describe("Phase 76.32 — SOLL-KORRELATION display correctness (BS single-count 
   // Test 1 fixtures
   let weekMonday: string; // ISO Mon for BS test
 
-  // Test 2 fixtures: find a future national Feiertag (NI) that falls on a Mon–Fri workday.
-  // We use getHolidays() (same function the server uses) to guarantee consistency.
-  // Christi Himmelfahrt is always a Thursday — it's the canonical choice, but we derive
-  // the date dynamically so the test doesn't break if the Gauss formula produces a
-  // slightly different string than a hardcoded date.
-  const { FEIERTAG_ISO, FEIERTAG_WEEK_MONDAY, REFERENCE_WEEK_MONDAY } = (() => {
-    const today = new Date();
-    const todayIso = today.toISOString().slice(0, 10);
-    // Issue #136 (batch C): derived from the live clock, never a fixed list — a fixed
-    // [2027, 2028, 2029] eventually runs out exactly like the anchors this batch fixes
-    // elsewhere.
-    const y0 = today.getUTCFullYear();
-    for (const year of [y0, y0 + 1, y0 + 2, y0 + 3]) {
-      const holidays = getHolidays(year, "NI");
-      for (const h of holidays) {
-        if (h.date <= todayIso) continue; // must be in the future
-        const d = new Date(h.date + "T00:00:00Z");
-        const dow = d.getUTCDay(); // 1=Mon..5=Fri
-        if (dow < 1 || dow > 5) continue; // must fall on a Mon–Fri workday
-        // The Feiertag week itself IS the fixture this test is about — derived from the
-        // found holiday, never from holidayFreeMondayStr.
-        const feiertagWeekMonday = mondayOfWeekContaining(h.date);
-        // Issue #136: the old "-14 days" arithmetic only "gives buffer", per its own
-        // comment — during the Himmelfahrt→Pfingsten stretch that lands on ANOTHER
-        // holiday week. holidayFreeMondayStr gives a genuine guarantee (whole Mon-Sun
-        // span checked against getHolidays) instead of a hopeful offset; the `accept`
-        // predicate is redundant with that guarantee (a holiday week can never be
-        // holiday-free) but documents the intent explicitly.
-        const referenceWeekMonday = holidayFreeMondayStr(1, "NI", (m) => m !== feiertagWeekMonday);
-        return {
-          FEIERTAG_ISO: h.date,
-          FEIERTAG_WEEK_MONDAY: feiertagWeekMonday,
-          REFERENCE_WEEK_MONDAY: referenceWeekMonday,
-        };
-      }
-    }
-    // Fallback: should never be reached — Christi Himmelfahrt exists every year.
-    throw new Error(`No future weekday national Feiertag found in NI for ${y0}–${y0 + 3}`);
-  })();
+  // Test 2 fixtures: two FIXED weeks, never derived from the clock. "The next holiday from today"
+  // was a time bomb: before Christmas it picked a week with two holidays (25.12. and 26.12.2026),
+  // which relieve two days. The week 3.-9.5.2027 holds exactly one NI holiday, Christi Himmelfahrt
+  // on Thursday 6.5., a usual day of this Mon-Fri schedule; 12.-18.4.2027 holds none.
+  const FEIERTAG_ISO = "2027-05-06";
+  const FEIERTAG_WEEK_MONDAY = "2027-05-03";
+  const REFERENCE_WEEK_MONDAY = "2027-04-12";
 
   beforeAll(async () => {
     app = await getTestApp();
@@ -305,13 +260,13 @@ describe("Phase 76.32 — SOLL-KORRELATION display correctness (BS single-count 
   // RED: current code does NOT deduct public holidays from baseSoll.
   // GREEN after Task 2: holiday week Soll is reduced by exactly one day's Soll.
   it("Test 2 (SALDO-02): week with a gesetzlicher Feiertag on a Mon-Fri workday → Soll reduced by one day", async () => {
-    // Verify the holiday exists in the computed set (no DB seed needed — getHolidays is pure).
-    // Issue #136: reads the SAME year FEIERTAG_ISO was found in, not a hardcoded 2027 — the
-    // scan above (derived from the live clock) is not guaranteed to land in 2027.
-    const feiertagYear = Number(FEIERTAG_ISO.slice(0, 4));
-    const holidaysFeiertagYear = getHolidays(feiertagYear, "NI");
-    const himmelfahrt = holidaysFeiertagYear.find((h) => h.date === FEIERTAG_ISO);
-    expect(himmelfahrt).toBeDefined(); // sanity: the found Feiertag must be in NI's set
+    // Fixture guard (no DB seed needed — getHolidays is pure): the holiday week holds exactly
+    // this one NI holiday, the reference week none.
+    const holidays = getHolidays(2027, "NI").map((h) => h.date);
+    expect(holidays.filter((d) => d >= FEIERTAG_WEEK_MONDAY && d <= "2027-05-09")).toEqual([
+      FEIERTAG_ISO,
+    ]);
+    expect(holidays.filter((d) => d >= REFERENCE_WEEK_MONDAY && d <= "2027-04-18")).toEqual([]);
 
     // GET /shifts/week for the reference week (no holiday)
     const bodyRef = await getWeek(REFERENCE_WEEK_MONDAY);
@@ -328,7 +283,9 @@ describe("Phase 76.32 — SOLL-KORRELATION display correctness (BS single-count 
     expect(sollRef).toBe(EXPECTED_FULL_WEEK_SOLL_MIN);
 
     // D-08 fix: holiday week Soll must be reduced by exactly one workday's Soll.
-    // 38h / 5 workdays = 456 min/day → Soll = 2280 - 456 = 1824 min.
+    // 38h / 5 workdays = 456 min/day → Soll = 2280 - 456 = 1824 min. Since Issue #1187 the value
+    // is the lost time of that day: with no shift planned at all and no usualWorkDays Angabe it is
+    // the contract average day, i.e. the same 456 min.
     // Before fix: sollHoliday === sollRef === 2280 (holiday not deducted → FAIL).
     // After fix: sollHoliday === sollRef - EXPECTED_PER_DAY_SOLL_MIN.
     expect(sollHoliday).toBe(sollRef! - EXPECTED_PER_DAY_SOLL_MIN);
