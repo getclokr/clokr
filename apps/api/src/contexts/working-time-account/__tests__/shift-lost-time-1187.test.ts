@@ -66,6 +66,8 @@ const N480 = (date: string): Shift => ({ date, start: "08:00", end: "16:30" });
 const N240 = (date: string): Shift => ({ date, start: "09:00", end: "13:00" });
 /** 09:00-14:00 = 300 netto, no break. */
 const N300 = (date: string): Shift => ({ date, start: "09:00", end: "14:00" });
+/** 09:00-15:45 = 405 brutto, 30 min break -> 375 netto, the contract average day. */
+const N375 = (date: string): Shift => ({ date, start: "09:00", end: "15:45" });
 /** 06:00-21:45 = 945 brutto, 45 min break -> 900 netto. */
 const N900 = (date: string): Shift => ({ date, start: "06:00", end: "21:45" });
 
@@ -223,7 +225,8 @@ describe("Issues #1187/#1189 - the one lost-time ranking", () => {
     ).toBe(375);
   });
 
-  it("a Thursday netto never feeds a Friday and the 14th week back is outside the window", () => {
+  it("a roster in the window without that weekday: not a usual day, 0", () => {
+    // Thursday 17.12. proves a roster; no Friday in the 13 weeks, the 14th is outside them.
     expect(
       shiftBasedLostDayMinutes({
         ...base,
@@ -233,6 +236,29 @@ describe("Issues #1187/#1189 - the one lost-time ranking", () => {
           [dec(17), 480],
           [minusWeeks(dec(25), 14), 480],
         ]),
+      }),
+    ).toBe(0);
+  });
+
+  it("a shift earlier in the day's own week is no evidence: the average day", () => {
+    // Monday 21.12. lies in the week of Friday 25.12.: it says nothing about Fridays.
+    expect(
+      shiftBasedLostDayMinutes({
+        ...base,
+        dateStr: dec(25),
+        plannedNettoByDate: new Map(),
+        referenceNettoByDate: new Map([[dec(21), 480]]),
+      }),
+    ).toBe(375);
+  });
+
+  it("a shift before the 13 weeks is no evidence: the average day", () => {
+    expect(
+      shiftBasedLostDayMinutes({
+        ...base,
+        dateStr: dec(25),
+        plannedNettoByDate: new Map(),
+        referenceNettoByDate: new Map([[minusWeeks(dec(25), 14), 480]]),
       }),
     ).toBe(375);
   });
@@ -335,7 +361,12 @@ describe("Issue #1187 - a holiday on a usual day relieves the lost time (pure co
     const setup: Setup = {
       leave: [{ s: dec(22), e: dec(23) }],
       holidays: [dec(21), dec(25)],
-      refs: [...MONDAYS.map(N900), ...FRIDAYS.map(N900)],
+      refs: [
+        ...MONDAYS.map(N900),
+        ...TUESDAYS.map(N375),
+        ...WEDNESDAYS.map(N375),
+        ...FRIDAYS.map(N900),
+      ],
     };
     // 900 + 900 + 375 + 375 scaled into 1500: 529 per holiday date, 441 for the sick row (the
     // rounding per date and per row leaves 1 minute of the room).
@@ -386,7 +417,7 @@ describe("Issue #1187 - a holiday on a usual day relieves the lost time (pure co
       leave: [{ s: dec(21), e: dec(22) }],
       shifts: [N480(dec(22))],
       holidays: [dec(25)],
-      refs: FRIDAYS.map(N900),
+      refs: [...MONDAYS.map(N375), ...FRIDAYS.map(N900)],
     };
     // Room = 1500 - 375 (school share). Sick Monday 375 and holiday 900 are scaled to 1125.
     const r = weekRelief(setup);
@@ -426,6 +457,55 @@ describe("Issue #1187 - a holiday on a usual day relieves the lost time (pure co
     const setup: Setup = { absences: [bs], holidays: [dec(25)], refs: FRIDAYS.map(N480) };
     expect(weekRelief(setup).holidayMinutes).toBe(0);
     expect(run(setup).expectedMinutes).toBe(run({ absences: [bs] }).expectedMinutes);
+  });
+});
+
+describe("Issues #1187/#1189 - the roster of the reference weeks proves the usual days", () => {
+  /** Monday to Friday of the last three November weeks, 480 netto each. */
+  const weekdayRefs = [
+    ...MONDAYS,
+    ...TUESDAYS,
+    ...WEDNESDAYS,
+    ...["2026-11-12", "2026-11-19", "2026-11-26"],
+    ...FRIDAYS,
+  ].map(N480);
+
+  it("never planned on Saturdays: the Saturday holiday relieves 0, the Friday one the mean", () => {
+    const setup: Setup = {
+      schedule: SB_25_NO_ANGABE,
+      holidays: [dec(25), dec(26)],
+      refs: weekdayRefs,
+    };
+    const r = weekRelief(setup);
+    expect(r.holidayReliefByDate.get(dec(25))).toBe(480);
+    expect(r.holidayReliefByDate.has(dec(26))).toBe(false);
+    expect(r.claimed.has(dec(26))).toBe(false);
+    expect(monthRelief(setup)).toBe(480);
+  });
+
+  it("no reference shift at all and no Angabe: the average day", () => {
+    expect(monthRelief({ schedule: SB_25_NO_ANGABE, holidays: [dec(26)] })).toBe(375);
+  });
+
+  it("sick without a shift on a never-planned weekday relieves 0, even within the Angabe", () => {
+    // Friday is in the Angabe, the reference weeks hold Tuesday shifts only.
+    const setup: Setup = {
+      leave: [{ s: dec(25), e: dec(25) }],
+      refs: TUESDAYS.map(N240),
+    };
+    expect(monthRelief(setup)).toBe(0);
+    expect(monthRelief({ ...setup, schedule: SB_25_NO_ANGABE })).toBe(0);
+  });
+
+  it("a never-planned weekday takes no share of the contract week", () => {
+    // Sick Monday to Saturday, no Angabe, roster Monday to Friday: five candidate days for the
+    // four contract days, Saturday is not one of them. The week is relieved in full.
+    const setup: Setup = {
+      schedule: SB_25_NO_ANGABE,
+      leave: [{ s: dec(21), e: dec(26) }],
+      refs: weekdayRefs,
+    };
+    expect(weekRelief(setup).creditMinutes).toBe(1500);
   });
 });
 

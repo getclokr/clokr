@@ -192,7 +192,8 @@ export type CloseMonthInput = {
      *   - `"ROSTER"`: the type only pays hours that were actually planned (Lohnausfallprinzip,
      *     § 4 EFZG / § 616 BGB) — the day's rostered shift netto minutes. Issue #1136: on a day
      *     WITHOUT a planned shift on a usual workday of the Angabe the lost time of that day
-     *     (`shiftBasedLostDayMinutes`, Issue #1189), else 0.
+     *     (`shiftBasedLostDayMinutes`, Issue #1189; 0 for a weekday the roster of the weeks before
+     *     never used), else 0.
      * Read only by the SHIFT_BASED branch; every other schedule type ignores it.
      */
     creditBasis: LeaveCreditBasis;
@@ -373,10 +374,11 @@ export type LeaveCreditBasis = "CONTRACT" | "ROSTER";
  *     day halves it). Issue #1136 (owner decision 26.11.2026): a day WITHOUT a planned shift
  *     relieves the lost time of that day when it is a usual workday of the schedule's Angabe
  *     (`usualWorkDays`), and 0 on any other day. Issue #1189: the lost time is the mean planned
- *     netto of that weekday over the 13 preceding weeks, else the contractual O-day (weeklyHours /
- *     contract days) - `shiftBasedLostDayMinutes`. With an empty Angabe the
- *     vacation contract-week distribution applies (`leaveDaysPerWeek`, never more than the week's
- *     contract days), a half day halves either value. Reason: Phorest is not reliably maintained
+ *     netto of that weekday over the 13 preceding weeks; where the weeks before hold planned shifts
+ *     but none on that weekday it is not a usual day (0); without any planned shift in them the
+ *     contractual O-day (weeklyHours / contract days) - `shiftBasedLostDayMinutes`. With an empty
+ *     Angabe the vacation contract-week distribution applies (`leaveDaysPerWeek`, never more than
+ *     the week's contract days), a half day halves either value. Reason: Phorest is not reliably maintained
  *     for absences, so the approved request is the source - an approved sick day must not have to
  *     be worked in (§§ 3, 4 EFZG). The no-shift value comes from the same two kernels as the
  *     CONTRACT credit (`leaveDaysPerWeek` + `shiftBasedLeaveCreditByDate`), never re-derived.
@@ -743,7 +745,10 @@ export type ShiftBasedLeaveRelief = {
  * Issue #1187: `holidayDateStrings` are the holidays at the work location. A holiday comes FIRST
  * (§ 3 Abs. 2 BUrlG, § 4 Abs. 2 EFZG - the holiday causes the loss, not the leave or sickness): it
  * takes the lost time of its day (`shiftBasedLostDayMinutes`) and claims the date before any leave
- * row, and the caller's absence rows find it claimed. `referenceNettoByDate` is the netto per day
+ * row, and the caller's absence rows find it claimed. A weekday without any planned shift in the 13
+ * weeks before, while the weeks before the day's own hold other shifts, is not a usual day: its lost
+ * time is 0, so it is neither relieved nor a candidate (holiday and sick day alike).
+ * `referenceNettoByDate` is the netto per day
  * of the person's planned shifts including the reference weeks (`usualNettoReferenceRange`).
  * `absences` are the rows the CALLER books: they are only read here to know how much of each week
  * is already relieved, never credited. Per ISO week-part, holiday relief and the no-shift sick
@@ -828,7 +833,8 @@ export function shiftBasedLeaveRelief(input: {
   // Issue #1136 (owner decision 26.11.2026) - a ROSTER-basis row (sick, Sonderurlaub) on a day
   // WITHOUT a planned shift relieves the day when it is a usual workday of the Angabe (a non-usual
   // day stays 0, even if the person occasionally works on it); with an empty Angabe the vacation
-  // contract-week distribution applies. Phorest is not reliably maintained for absences, so the
+  // contract-week distribution applies. A weekday the reference weeks' roster never used is not
+  // usual either (`lostMinutes` below is 0). Phorest is not reliably maintained for absences, so the
   // approved request is the source. The candidates are priced by the SAME two kernels the CONTRACT
   // credit uses, so the Angabe, the Berufsschule exclusion and the per-week-part cap are not
   // re-derived here. The value of a day is its lost time (Issue #1189), not the contract average.
@@ -837,10 +843,23 @@ export function shiftBasedLeaveRelief(input: {
   // (planned status unknown there) only shapes the week count and is never credited here.
   const fallbackCandidates: Array<{ startDate: Date; endDate: Date; halfDay: boolean }> = [];
   const fallbackCandidateDates = new Set<string>();
+  const weeklyHours = Number(schedule.weeklyHours ?? 0);
+  const contractAverageDayMinutes =
+    contractWorkDaysPerWeek > 0 ? (weeklyHours * 60) / contractWorkDaysPerWeek : 0;
+  // The lost time of a day. 0 = the reference weeks have a roster but never this weekday: nothing is
+  // lost, so the day is no candidate at all (a candidate would take a share of the contract week).
+  const lostMinutes = (dateStr: string) =>
+    shiftBasedLostDayMinutes({
+      dateStr,
+      plannedNettoByDate,
+      referenceNettoByDate,
+      contractAverageDayMinutes,
+    });
 
   // Issue #1187 - the holidays, BEFORE any leave row. A holiday with a planned shift loses that
   // shift (any weekday); without one only a usual day loses working time (empty Angabe: any day but
-  // Sunday, the #1136 rule) and joins the same candidate list as the no-shift sick days. A
+  // Sunday, the #1136 rule; in both cases not a weekday the reference weeks' roster never used) and
+  // joins the same candidate list as the no-shift sick days. A
   // Berufsschultag keeps its priority (#1080). The 24./31.12. company rules are not holidays here;
   // that is an interim state (Issue #1191 will make them reduce the Soll).
   const relievingHolidays = new Set<string>();
@@ -855,7 +874,7 @@ export function shiftBasedLeaveRelief(input: {
       const day = new Date(dateStr + "T00:00:00Z");
       const dow = day.getUTCDay();
       const usual = usualWorkDays.length > 0 ? usualWorkDays.includes(dow) : dow !== 0;
-      if (!usual) continue; // nothing lost, nothing claimed
+      if (!usual || lostMinutes(dateStr) <= 0) continue; // nothing lost, nothing claimed
       fallbackCandidates.push({ startDate: day, endDate: day, halfDay: false });
       fallbackCandidateDates.add(dateStr);
     }
@@ -879,14 +898,12 @@ export function shiftBasedLeaveRelief(input: {
         return;
       }
       if (usualWorkDays.length > 0 && !usualWorkDays.includes(dow)) return; // D-01 / GA-3
+      if (lostMinutes(dateStr) <= 0) return; // the roster never used this weekday
       const day = new Date(dateStr + "T00:00:00Z");
       fallbackCandidates.push({ startDate: day, endDate: day, halfDay: lr.halfDay });
       if (inSollRange) fallbackCandidateDates.add(dateStr);
     });
   }
-  const weeklyHours = Number(schedule.weeklyHours ?? 0);
-  const contractAverageDayMinutes =
-    contractWorkDaysPerWeek > 0 ? (weeklyHours * 60) / contractWorkDaysPerWeek : 0;
   const givingWayRaw = shiftBasedLeaveCreditByDate(
     leaveDaysPerWeek(fallbackCandidates, contractWorkDaysPerWeek, bsPriority.dates, usualWorkDays),
     contractWorkDaysPerWeek,
@@ -894,13 +911,7 @@ export function shiftBasedLeaveRelief(input: {
     rangeStart,
     rangeEnd,
     tz,
-    (dateStr) =>
-      shiftBasedLostDayMinutes({
-        dateStr,
-        plannedNettoByDate,
-        referenceNettoByDate,
-        contractAverageDayMinutes,
-      }),
+    lostMinutes,
   );
   for (const [dateStr, netto] of plannedHolidayNetto) givingWayRaw.set(dateStr, netto);
 

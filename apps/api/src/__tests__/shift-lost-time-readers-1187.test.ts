@@ -66,6 +66,7 @@ const REF_FRIDAYS = weekly("2026-01-30", 13);
 type Times = [start: string, end: string];
 const SHORT: Times = ["09:00", "13:00"]; // 240 netto
 const FIVE_HOURS: Times = ["09:00", "14:00"]; // 300 netto
+const AVERAGE: Times = ["09:00", "15:45"]; // 375 netto, the contract average day
 const LONG: Times = ["08:00", "16:30"]; // 480 netto
 const TEN_HOURS: Times = ["08:00", "18:45"]; // 600 netto
 
@@ -281,8 +282,10 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
       },
     });
 
-    // ── Person B: a planned shift ON the holiday 1.5., no reference weeks ───
+    // ── Person B: a planned shift ON the holiday 1.5.; usual Monday = 375 ───
     personB = await createPerson("b", "SHIFT_BASED");
+    // Without a Monday in the roster the 25.5. would relieve nothing (not a usual day).
+    await shifts(personB, REF_MONDAYS, AVERAGE);
     await shifts(personB, ["2026-05-01"], SHORT);
     await shifts(personB, ["2026-05-06", "2026-05-13", "2026-05-27"], LONG);
     await entries(
@@ -370,7 +373,7 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
     expect(await coreWeekSoll(personA)).toBe(1260);
     expect(body.leaveMinutesByEmp[personA]).toBeUndefined();
     expect(body.absenceMinutesByEmp[personA]).toBeUndefined();
-    // B: holiday without a shift that week and no reference weeks = average day 375
+    // B: holiday without a shift that week, Monday netto 375 in the reference weeks
     expect(body.contractSollMinutesByEmp![personB]).toBe(1125);
     expect(await coreWeekSoll(personB)).toBe(1125);
   });
@@ -447,8 +450,9 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
       const expected = [
         { id: personA, expectedMinutes: 5460, balance: 540 },
         { id: personB, expectedMinutes: 5760, balance: 960 },
-        // 6375 - 375 (1.5.) - 1125 (absence) - 375 (25.5., capped from 600) = 4500
-        { id: personC, expectedMinutes: 4500, balance: 0 },
+        // 6375 - 1125 (absence) - 375 (25.5., capped from 600) = 4875. Friday 1.5. relieves 0:
+        // C's roster holds Mondays only before that week, so Friday is no usual day.
+        { id: personC, expectedMinutes: 4875, balance: 0 },
       ];
       for (const { id, expectedMinutes, balance } of expected) {
         const single = await computeMonthReportFigures(app, id, 2026, 5);
@@ -468,7 +472,7 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
     for (const [id, expectedMinutes, balance] of [
       [personA, 5460, 540],
       [personB, 5760, 960],
-      [personC, 4500, 0],
+      [personC, 4875, 0],
     ] as const) {
       const closed = await closeMay(id);
       expect(closed.expectedMinutes).toBe(expectedMinutes);

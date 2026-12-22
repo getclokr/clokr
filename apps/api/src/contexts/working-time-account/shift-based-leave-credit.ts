@@ -17,7 +17,8 @@
  * location on a usual day (or with a planned shift) now takes the LOST working time off the Soll
  * (§ 2 Abs. 1 EFZG). The contract Soll (`calcExpectedMinutesTz`) is still not holiday-reduced; the
  * relief is computed by `shiftBasedLeaveRelief()` and subtracted from it, and the holiday claims its
- * date first so vacation and sickness do not relieve that day a second time.
+ * date first so vacation and sickness do not relieve that day a second time. Which days are usual is
+ * proven by the roster where there is one: see {@link shiftBasedLostDayMinutes}.
  *
  * Issue #448 (D-03): the caller DOES pass `bsDatesInMonth` into that same third argument —
  * a Berufsschultag is not a statutory holiday and is computed identically from the `absences`
@@ -70,7 +71,14 @@ export function usualNettoReferenceRange(firstDayStr: string): {
  *   1. the planned shift netto of that date;
  *   2. else the mean planned netto of the same weekday on `dateStr - 7k` days, k = 1..13, over the
  *      dates that have a shift (unrounded - the caller rounds);
- *   3. else the contract average day.
+ *   2b. else 0 when the reference weeks hold any planned shift (any weekday): a weekday the roster
+ *      never used there is not a usual day, so no working time is lost (§ 2 Abs. 1 EFZG,
+ *      Lohnausfallprinzip). The reference weeks are the weeks BEFORE the ISO week of `dateStr`,
+ *      within the same 91 days: the day's own week is shaped by the holiday or the sickness and
+ *      proves nothing;
+ *   3. else (no roster evidence at all) the contract average day. Whether the date is a usual day is
+ *      then the caller's question: the "übliche Arbeitstage" Angabe, or without one the #1136
+ *      contract-week distribution.
  */
 export function shiftBasedLostDayMinutes(input: {
   dateStr: string;
@@ -84,13 +92,18 @@ export function shiftBasedLostDayMinutes(input: {
 
   let sum = 0;
   let weeks = 0;
-  for (let k = 1; k <= USUAL_NETTO_LOOKBACK_WEEKS; k++) {
-    const netto = referenceNettoByDate.get(shiftDayStr(dateStr, -7 * k)) ?? 0;
+  let rosterInWindow = false;
+  const daysSinceMonday = (new Date(dateStr + "T00:00:00Z").getUTCDay() + 6) % 7;
+  for (let back = 1; back <= USUAL_NETTO_LOOKBACK_WEEKS * 7; back++) {
+    const netto = referenceNettoByDate.get(shiftDayStr(dateStr, -back)) ?? 0;
     if (netto <= 0) continue;
+    if (back > daysSinceMonday) rosterInWindow = true; // a week before the day's own
+    if (back % 7 !== 0) continue; // another weekday: evidence of a roster, not of this day
     sum += netto;
     weeks++;
   }
-  return weeks > 0 ? sum / weeks : contractAverageDayMinutes;
+  if (weeks > 0) return sum / weeks;
+  return rosterInWindow ? 0 : contractAverageDayMinutes;
 }
 
 /**
