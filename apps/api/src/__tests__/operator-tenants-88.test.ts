@@ -8,6 +8,10 @@ import type { FastifyInstance } from "fastify";
 import { getTestApp, closeTestApp, seedTestData, seedOperator, cleanupTestData } from "./setup";
 import { signOperatorToken } from "../contexts/platform/operator-auth";
 import { ensureDefaultLeaveTypes } from "../contexts/absence";
+import {
+  computeRegularVacationDays,
+  fullEmploymentMonthsInYear,
+} from "../contexts/absence/vacation-calc";
 
 const PASSWORD = "Usab1lity-Passw0rd!2026";
 const BASE = "/api/v1/operator/tenants";
@@ -220,14 +224,40 @@ describe("POST /api/v1/operator/tenants (tracer)", () => {
     );
     const employee = await app.prisma.employee.findUniqueOrThrow({
       where: { id: parsed.adminEmployeeId },
-      select: { hireDate: true },
+      select: { hireDate: true, birthDate: true },
+    });
+    const schedule = await app.prisma.workSchedule.findFirstOrThrow({
+      where: { employeeId: parsed.adminEmployeeId },
+      orderBy: { validFrom: "desc" },
+      select: { workDays: true },
+    });
+    const config = await app.prisma.tenantConfig.findUniqueOrThrow({
+      where: { tenantId: parsed.tenant.id },
+      select: { defaultVacationDays: true },
     });
     const entitlements = await app.prisma.leaveEntitlement.findMany({
       where: { employeeId: parsed.adminEmployeeId, leaveType: { code: "VACATION" } },
     });
     expect(entitlements).toHaveLength(1);
     expect(entitlements[0].year).toBe(employee.hireDate.getFullYear());
-    expect(Number(entitlements[0].totalDays)).toBeGreaterThan(0);
+    // § 5 Abs. 1 lit. a BUrlG (Issue #1011): the first admin is hired on the tenant-local today. A
+    // hire after 1 December leaves no full month of employment in the hire year, so its hire-year
+    // Teilurlaub is legally 0. The exact value of this hire day is expected.
+    const { year } = entitlements[0];
+    const totalDays = Number(entitlements[0].totalDays);
+    expect(totalDays).toBe(
+      computeRegularVacationDays({
+        year,
+        hireDate: employee.hireDate,
+        birthDate: employee.birthDate,
+        exitDate: null,
+        workDaysPerWeek: schedule.workDays.length,
+        baseDays: Number(config.defaultVacationDays),
+      }),
+    );
+    expect(totalDays > 0, "positive exactly when a full month lies in the hire year").toBe(
+      fullEmploymentMonthsInYear(year, employee.hireDate, null) > 0,
+    );
   });
 
   it("ensureDefaultLeaveTypes is idempotent and never overwrites a renamed type", async () => {
