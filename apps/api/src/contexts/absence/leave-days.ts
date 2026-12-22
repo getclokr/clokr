@@ -375,14 +375,16 @@ const GERMAN_WEEKDAY_ABBR = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"] as const;
  * the two can never disagree about what counts.
  *
  * Real holidays (via `getHolidayMap`) are passed in, NOT an empty set — unlike the saldo side's
- * own `leaveDaysPerWeek()` call (D-05: SHIFT_BASED contract Soll is deliberately not holiday-
- * reduced for payroll purposes). This function answers a DIFFERENT question — "how many vacation
- * days does this week cost, for display" — which IS holiday-aware by BUrlG practice (a public
- * holiday during approved leave is not itself a vacation day) and matches
- * `countShiftBasedLeaveDays()`'s own long-standing holiday handling that `resolveLeaveDays()`
- * (vacation-entitlement booking) already relies on. Two different callers of the SAME kernel with
- * two different, individually correct `holidays` arguments — not a second day-counting
- * implementation.
+ * own `leaveDaysPerWeek()` call for vacation, which counts the contract week without holidays.
+ * The saldo takes the holidays off on their own: a holiday at the work location relieves the
+ * SHIFT_BASED contract Soll by the lost working time and claims its date before any leave row
+ * (Issues #1187 / #1189, `shiftBasedLeaveRelief()` in the Arbeitszeitkonto, § 2 Abs. 1 EFZG). This
+ * function answers a DIFFERENT question — "how many vacation days does this week cost, for
+ * display" — which is holiday-aware by BUrlG practice (a public holiday during approved leave is
+ * not itself a vacation day) and matches `countShiftBasedLeaveDays()`'s own long-standing holiday
+ * handling that `resolveLeaveDays()` (vacation-entitlement booking) already relies on. Two callers
+ * of the SAME kernel with two different, individually correct `holidays` arguments — not a second
+ * day-counting implementation.
  *
  * Status scope: effective leave (APPROVED + CANCELLATION_REQUESTED, via
  * `getActiveLeaveOverlapping`) — the same set the saldo side reads since Issue #446.

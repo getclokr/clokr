@@ -640,3 +640,57 @@ describe("Issues #1187/#1189 - other schedule types are unchanged", () => {
     });
   });
 });
+
+describe("Issues #1187/#1189 - the diagnostic shiftLostTime (current rule against v2.1.1)", () => {
+  const none = {
+    holidays: [],
+    holidayReliefMinutes: 0,
+    sollReliefDeltaMinutes: 0,
+    balanceDeltaMinutes: 0,
+  };
+
+  it("measured case: the Friday holiday and the 375 it takes off the Soll", () => {
+    const result = run({
+      holidays: [dec(25)],
+      refs: [...MONDAYS, ...TUESDAYS, ...WEDNESDAYS].map(N480),
+    });
+    expect(result.shiftLostTime).toEqual({
+      holidays: [{ date: dec(25), minutes: 375 }],
+      holidayReliefMinutes: 375,
+      sollReliefDeltaMinutes: 375,
+      balanceDeltaMinutes: 0,
+    });
+  });
+
+  it("an unplanned sick Friday against usual Fridays of 480: 105 more than the average day", () => {
+    const result = run({
+      leave: [{ s: dec(25), e: dec(25) }],
+      refs: FRIDAYS.map(N480),
+    });
+    expect(result.shiftLostTime).toEqual({ ...none, sollReliefDeltaMinutes: 105 });
+  });
+
+  it("a holiday on a Freizeitausgleich day: same Soll, the withdrawal is gone", () => {
+    const result = run({
+      leave: [{ s: dec(25), e: dec(25), code: "OVERTIME_COMP" }],
+      holidays: [dec(25)],
+    });
+    expect(result.overtimeCompensationMinutes).toBe(0);
+    expect(result.shiftLostTime).toMatchObject({
+      sollReliefDeltaMinutes: 0,
+      balanceDeltaMinutes: 375,
+    });
+  });
+
+  it("a month without holiday and without an unplanned sick day changes nothing", () => {
+    expect(run({ leave: [{ s: dec(21), e: dec(23), code: "VACATION" }] }).shiftLostTime).toEqual(
+      none,
+    );
+  });
+
+  it("another schedule type and an early return report nothing", () => {
+    const fixed = { ...SB_25, type: "FIXED_SCHEDULE" };
+    expect(run({ schedule: fixed, holidays: [dec(25)] }).shiftLostTime).toEqual(none);
+    expect(run({ holidays: [dec(25)] }, { exitDate: D("2026-11-30") }).shiftLostTime).toEqual(none);
+  });
+});
