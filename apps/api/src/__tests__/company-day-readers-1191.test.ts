@@ -424,6 +424,20 @@ describe("Issue #1191 - every reader computes the same figure", () => {
     expect((await rosterOf(dec(29))).contractSollMinutesByEmp[id]).toBe(1230);
   });
 
+  // A 5-day contract: the two month pieces of this week add up to one contract week (3 + 2 days).
+  it("roster Planungs-Soll = week progress across the year boundary, without any leave", async () => {
+    const id = await createPerson(
+      "yearweek",
+      { ...SHIFT, contractWorkDaysPerWeek: 5 },
+      { hireDate: "2024-01-01" },
+    );
+    // 5 x 300 = 1500, - 150 (HALF 31.) - 300 (1.1.).
+    const week = await rosterOf(dec(29));
+    expect(week.contractSollMinutesByEmp[id]).toBe(1050);
+    expect(week.leaveMinutesByEmp[id]).toBeUndefined();
+    expect(await weekSollOf(id, dec(29))).toBe(1050);
+  });
+
   it("roster: a FIXED person's leave column excludes the FULL date", async () => {
     const id = await createPerson("fixedleave", FIXED, { hireDate: "2024-01-01" });
     const vacation = await app.prisma.leaveType.findFirstOrThrow({
