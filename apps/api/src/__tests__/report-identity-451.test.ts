@@ -256,6 +256,7 @@ for (let d = 1; d <= 31; d++) {
 }
 const MAY_2026_HOLIDAYS = new Set(["2026-05-01", "2026-05-14", "2026-05-25"]);
 const AUSGLEICHSTAG = "2026-05-04"; // Monday, 8h contract day, not a holiday
+const UNROSTERED_DAY = "2026-05-05"; // Tuesday, a contract day the SHIFT_BASED roster leaves free
 
 /** All Mon-Fri dates of 2026-04 — needed only to close April first (hireDate 2026-04-01's
  *  sequential-close guard demands a closed prior month before May can close). NI holidays
@@ -427,7 +428,9 @@ describe("Issue #451 (D-03) — page identity Ist - Soll + Verrechnung = Ueberst
     await seedApprovedOvertimeCompDay(app, tenantId, fixedCompEmpId, adminUserId, AUSGLEICHSTAG);
 
     // ── Case 3: SHIFT_BASED, rostered Mon-Fri 8h (480min) but worked only 360min (6h) each day —
-    // "rostered above the hours actually worked" (undertime against the roster, §615 BGB).
+    // "rostered above the hours actually worked" (undertime against the roster, §615 BGB). One
+    // weekday stays unrostered so the roster is below the contract Soll: with every weekday rostered,
+    // the holidays' lost shifts (Issue #1187) would make Soll equal the roster and the adjustment 0.
     const shiftEmp = await createShiftBasedEmployee(
       app,
       tenantId,
@@ -437,7 +440,7 @@ describe("Issue #451 (D-03) — page identity Ist - Soll + Verrechnung = Ueberst
     );
     shiftEmpId = shiftEmp.id;
     for (const dateStr of MAY_2026_MON_FRI) {
-      await seedShift(app, shiftEmpId, dateStr, "08:00", 480);
+      if (dateStr !== UNROSTERED_DAY) await seedShift(app, shiftEmpId, dateStr, "08:00", 480);
       await seedEntryFor(app, shiftEmpId, dateStr, "08:00", 360);
     }
 
@@ -528,7 +531,16 @@ describe("Issue #451 (D-03) — page identity Ist - Soll + Verrechnung = Ueberst
     const oracle = await monthSaldoOracle(app, adminToken, shiftEmpId, 2026, 5);
     const row = await monthlyReportRow(app, adminToken, shiftEmpId, 2026, 5);
 
-    expect(row.balanceAdjustmentHours).not.toBe(0);
+    // By hand, May 2026, 40 h / 5 days (average day 480 min):
+    //   Ist  = 21 weekdays × 360 = 7560 min = 126 h.
+    //   Soll = 21 × 480 − 3 holidays × 480 (planned shift netto) = 8640 min = 144 h.
+    //   Roster without the holidays and the unrostered day = 17 × 480 = 8160 min.
+    //   Saldo = −(8160 − 7560) = −600 min = −10 h (§ 615 BGB, measured against the roster).
+    //   Verrechnung = Saldo − (Ist − Soll) = −10 − (126 − 144) = +8 h.
+    expect(row.workedHours).toBe(126);
+    expect(row.shouldHours).toBe(144);
+    expect(row.overtimeHours).toBe(-10);
+    expect(row.balanceAdjustmentHours).toBe(8);
     expect(row.overtimeHours).toBe(Math.round((oracle.balanceMinutes / 60) * 100) / 100);
     expectIdentity(row);
   });
