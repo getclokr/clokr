@@ -311,8 +311,22 @@ describe("Issue #1191 - every reader computes the same figure", () => {
     });
     expect(check.gapDates).toEqual(row?.missingDates);
 
+    // Year status lists days only for the first open month of the year: the seeded persons (hired
+    // 2024) are moved to December, so that December is that month.
+    await app.prisma.employee.updateMany({
+      where: { tenantId: seed.tenant.id, hireDate: { lt: utcDay("2025-12-01") } },
+      data: { hireDate: utcDay("2025-12-01") },
+    });
     const year = await get("/api/v1/overtime/close-month/year-status?year=2025");
-    expect(JSON.stringify(year)).not.toContain(dec(24));
+    const december = (
+      year.months as Array<{
+        month: number;
+        missing?: Array<{ employeeName: string; missingDates: string[]; missingDateCount: number }>;
+      }>
+    ).find((m) => m.month === 12);
+    const yearRow = december?.missing?.find((e) => e.employeeName === "idle Readers1191");
+    expect(yearRow?.missingDates).toEqual(row?.missingDates);
+    expect(yearRow?.missingDateCount).toBe(20);
     await app.prisma.employee.update({
       where: { id: idle },
       data: { exitDate: utcDay("2025-11-30"), hireDate: utcDay("2025-11-01") },
