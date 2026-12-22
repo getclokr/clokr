@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { fromZonedTime } from "date-fns-tz";
-import { getTestApp, closeTestApp, seedTestData, cleanupTestData } from "./setup";
+import { getTestApp, closeTestApp, seedTestData, cleanupTestData, grantSystemRole } from "./setup";
 import { addDaysStr, holidayFreeMondayStr, todayStr, TEST_TZ } from "./test-dates";
 import { computeWeekProgress } from "../contexts/working-time-account";
 
@@ -116,5 +116,137 @@ describe("Issue #1188 - SHIFT_BASED day goal is the planned shift", () => {
   it("has no day goal on the Friday without a shift", async () => {
     const progress = await computeWeekProgress(app, seed.employee.id, at10(day(4)));
     expect(progress!.todaySollMinutes).toBe(0);
+  });
+
+  describe("relief and shift shapes", () => {
+    let sickTypeId: string;
+
+    beforeAll(async () => {
+      const sick = await app.prisma.leaveType.create({
+        data: {
+          tenantId: seed.tenant.id,
+          code: "SICK",
+          name: "Krank",
+          isPaid: true,
+          requiresApproval: false,
+          color: "#3B82F6",
+        },
+      });
+      sickTypeId = sick.id;
+    });
+
+    async function createPerson(label: string, birthDate: string | null = null) {
+      const suffix = `${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const user = await app.prisma.user.create({
+        data: { email: `${suffix}@test.de`, passwordHash: "unused", isActive: true },
+      });
+      const employee = await app.prisma.employee.create({
+        data: {
+          tenantId: seed.tenant.id,
+          userId: user.id,
+          employeeNumber: suffix,
+          firstName: label,
+          lastName: "Goal1188",
+          hireDate: utcDay("2024-01-01"),
+          birthDate: birthDate ? utcDay(birthDate) : null,
+        },
+      });
+      await grantSystemRole(app.prisma, {
+        tenantId: seed.tenant.id,
+        userId: user.id,
+        role: "EMPLOYEE",
+      });
+      await app.prisma.workSchedule.create({
+        data: { employeeId: employee.id, ...SHIFT_25H, validFrom: utcDay("2024-01-01") },
+      });
+      await app.prisma.employeeSalonAssignment.create({
+        data: {
+          tenantId: seed.tenant.id,
+          employeeId: employee.id,
+          salonId: seed.salonId,
+          kind: "HOME",
+          validFrom: utcDay("2024-01-01"),
+          validUntil: null,
+          weekdays: [],
+        },
+      });
+      await app.prisma.overtimeAccount.create({
+        data: { employeeId: employee.id, balanceHours: 0 },
+      });
+      return employee.id;
+    }
+
+    async function seedLeave(
+      employeeId: string,
+      leaveTypeId: string,
+      offset: number,
+      halfDay: boolean,
+    ) {
+      await app.prisma.leaveRequest.create({
+        data: {
+          employeeId,
+          leaveTypeId,
+          startDate: utcDay(day(offset)),
+          endDate: utcDay(day(offset)),
+          halfDay,
+          status: "APPROVED",
+          days: halfDay ? 0.5 : 1,
+        },
+      });
+    }
+
+    async function goalOn(employeeId: string, offset: number): Promise<number> {
+      const progress = await computeWeekProgress(app, employeeId, at10(day(offset)));
+      return progress!.todaySollMinutes;
+    }
+
+    it("shows the netto of a longer shift, a short shift and two shifts of one day", async () => {
+      const id = await createPerson("Q");
+      await seedShift(id, 1, "08:00", "17:00"); // 540 brutto, 30 min break
+      await seedShift(id, 2, "08:00", "13:00"); // no break for an adult
+      await seedShift(id, 4, "08:00", "11:00");
+      await seedShift(id, 4, "14:00", "18:00");
+
+      expect(await goalOn(id, 1)).toBe(510);
+      expect(await goalOn(id, 2)).toBe(300);
+      expect(await goalOn(id, 4)).toBe(420);
+    });
+
+    it("has no day goal on a holiday at the work location, even with a shift", async () => {
+      const id = await createPerson("H");
+      await seedShift(id, 3, "09:00", "14:00");
+      await app.prisma.publicHoliday.create({
+        data: {
+          tenantId: seed.tenant.id,
+          salonId: seed.salonId,
+          date: utcDay(day(3)),
+          name: "Feiertag 1188",
+          federalState: "NIEDERSACHSEN",
+          year: Number(day(3).slice(0, 4)),
+        },
+      });
+
+      expect(await goalOn(id, 3)).toBe(0);
+    });
+
+    it("has no day goal on a full leave day and half the shift on a half day", async () => {
+      const id = await createPerson("V");
+      for (const offset of [0, 1, 2]) await seedShift(id, offset, "08:00", "17:00"); // 510 netto
+      await seedLeave(id, seed.vacationType.id, 0, false);
+      await seedLeave(id, seed.vacationType.id, 1, true);
+      await seedLeave(id, sickTypeId, 2, true);
+
+      expect(await goalOn(id, 0)).toBe(0);
+      expect(await goalOn(id, 1)).toBe(255);
+      expect(await goalOn(id, 2)).toBe(255);
+    });
+
+    it("nets a minor's shift with the § 11 JArbSchG break", async () => {
+      const sixteenYearsBefore = `${Number(monday.slice(0, 4)) - 16}${monday.slice(4)}`;
+      const id = await createPerson("K", sixteenYearsBefore);
+      await seedShift(id, 1, "08:00", "13:00"); // 300 brutto, over 4.5 h -> 30 min break
+
+      expect(await goalOn(id, 1)).toBe(270);
+    });
   });
 });
