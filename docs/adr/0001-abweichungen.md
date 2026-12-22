@@ -8554,3 +8554,69 @@ Unterbau: neue FK `CompanyShutdownSalon` → `Salon` (Erweiterung) und die Prism
 (reaktiv, Antwort unverändert); Semantikänderung durch Owner-Entscheidung: Relation `company-shutdown` Mandant → Person und
 Salonmanager-Vorlage. Kompositionsschicht: `app.ts` registriert die Dekoration; DATEV/Monatsexport unverändert (#1082 zählt die
 Abwesenheiten).
+
+## AN — Betriebsregel 24./31.12. mindert das Soll (Issue #1191)
+
+**Ausgangslage.** `TenantConfig.christmasEveRule` und `newYearsEveRule` (`NORMAL` | `HALF_DAY` | `FULL_DAY_OFF`, ab
+`holidayRulesValidFromYear`) wirkten nur in der Feiertagsliste (`GET /api/v1/holidays`) und minderten kein Soll. Wer an einem vom Betrieb
+freigegebenen 24.12. nicht arbeitete, lag im Minus. Der 24. und 31.12. sind keine gesetzlichen Feiertage, das EFZG greift nicht; schließt
+der Arbeitgeber, trägt er das Betriebsrisiko (§ 615 Satz 1 und 3 BGB), die ausgefallene Zeit darf kein Minus werden. Urlaub befreit von
+einer Arbeitspflicht (§ 1, § 3 Abs. 1 BUrlG); wo der Arbeitgeber schon freigegeben hat, ist nichts zu befreien.
+
+**Entscheidung.**
+
+- **D-01 Unterbau.** Neues Modul `contexts/platform/company-days.ts` (`companyDaysInRange`, `companyDaysForSoll`, `companyDayRulesOf`,
+  `rangeTouchesCompanyDayDates`, `loadCompanyDayRules`), über `contexts/platform/index.ts` exportiert. Nicht unter `facade/`, weil die
+  Funktionen rein sind und `lint:facade-signatures` dort einen Datenbank-Client als ersten Parameter verlangt.
+- **D-02 Ein Entscheider, ein Kern-Eingang.** Der Unterbau sagt, welcher Tag ein Betriebstag welcher Art ist; der Kern bekommt nur die
+  rohen Regeln (`CloseMonthInput.companyDayRules`) und mischt über sein eigenes Fenster. Verworfen: Betriebstage in
+  `holidaysAtWorkLocation` aufnehmen; das hätte Anwesenheitsstatus, § 18 und § 4 Abs. 4 JArbSchG, Schicht-Erinnerungen, Kalender-Abo und
+  Urlaubsgrenzen mitgeändert, und eine Datumsmenge kann keinen halben Tag tragen.
+- **D-03 Vorrang.** Ein gesetzlicher oder manueller Feiertag am Arbeitsort bleibt ein ganzer Feiertag. Die Regeln gelten unternehmensweit.
+- **D-04 Ganz frei** ist für jedes Arbeitszeitmodell genau ein Feiertag (FIXED_SCHEDULE die Tagesstunden, FLEXTIME der Ø-Tag,
+  MONTHLY_HOURS der Ø-Satz, „Nach Schichtplan“ die Ausfallregel aus #1187 unter der Wochengrenze), belegt vor Urlaubs- und
+  Abwesenheitszeilen und nie ein fehlender Tag.
+- **D-05 Halb frei** mindert die Hälfte des Feiertagswerts; bei „Nach Schichtplan“ die halbe übliche Tageszeit, eine geplante Schicht des
+  Tages zählt dafür nicht. Der Tag bleibt Arbeitstag. Jede Urlaubs- oder Abwesenheitszeile an diesem Tag, ganztägig oder halbtägig,
+  entlastet nur die verbleibende Hälfte `v − round(v/2)` (gegenüber der Planung geändert: sonst 188 + 188 bei 375). Eine Krankmeldung
+  ohne Schicht bei „Nach Schichtplan“ ist ein Kandidat, geteilt zwischen Betrieb und Zeile; mit geplanter Schicht entlastet die Firma die
+  halbe übliche Zeit und die Krankheit die geplante Schicht, gedeckelt durch den Vertrag der Woche. Ein Berufsschultag behält Vorrang (#1080).
+- **D-06 Urlaubspreis.** Ganz frei kostet keinen Urlaubstag, halb frei die Hälfte dessen, was der Tag kostet; ein halber Antrag kostet an
+  einem freien Tag 0, an einem halben 0,5. Für jede Abwesenheitsart, nur in `resolveLeaveDays`. Die Überstundenausgleich-Minuten der
+  anderen Modelle als „Nach Schichtplan“ spiegeln die Saldo-Gutschrift. Gespeicherte Preise werden nie stillschweigend neu berechnet.
+- **D-07 Gültigkeit.** Jahr des Tages >= `holidayRulesValidFromYear`; leer heißt 2026; jeder andere gespeicherte Wert als `HALF_DAY` /
+  `FULL_DAY_OFF` ist kein Betriebstag.
+- **D-08 Leser.** Jeder produktive Aufruf des Kerns gibt die Regeln mit (Gate `company-day-callers-1191.test.ts`), dazu Wochenfortschritt,
+  Monats-Soll bei MONTHLY_HOURS, Live-Saldo, Lückenprüfungen, beide Lücken-Erinnerungen und das Planungs-Soll im Dienstplan. Das
+  Planungs-Soll nimmt in einer Woche mit gemischten Vertragsarten jetzt auch Feiertage auf FIXED_SCHEDULE- und MONTHLY_HOURS-Tagen ab
+  (nur Anzeige, wie der Kern). Neuer Facade-Export `companyHalfDayReliefMinutes` (Kern und Dienstplan; die Berufsschultage sind Pflicht).
+- **D-09 Bestand.** Abgeschlossene Monate werden nie neu berechnet; `scripts/audit-1191-company-day-soll.ts` listet sie und die Anträge mit
+  abweichendem Preis lesend, geändert wird nur über die Monatskorrektur (#599) und die Korrektur des Antrags.
+  `audit-1187-shift-lost-time.ts` bleibt unverändert und misst nur #1187.
+- **D-10 Tests.** Kein Golden-Fall trägt Betriebsregeln, die Matrix bleibt unverändert. Absichtlich geändert: der #1187-Fall „24.12. ist
+  unter der Betriebsregel kein Feiertag“.
+- **D-11 Rundung.** Jeder Betriebstag wird einmal gerundet, die verbleibende Hälfte ist die Differenz; ein Tag mindert nie mehr als seinen
+  vollen Wert.
+
+**Nachtrag Owner-Entscheidung 22.12.2026 (Unterbau-Semantikänderung).** Ein gespeichertes `holidayRulesValidFromYear = null` hieß in der
+Anzeige „das Kalenderjahr zum Lesezeitpunkt“ und heißt jetzt fest **2026** (Kommentar auf #1191: „leer heißt ab 2026“). Grund: Das Soll
+eines Monats darf nicht vom Rechenzeitpunkt abhängen; die Einstellungsseite zeigt für den leeren Wert bereits 2026, die Anzeige am Tag der
+Änderung ist byte-gleich. Die neuen Exporte aus `contexts/platform/company-days.ts` sind eine Erweiterung: kein bestehender Leser muss sich
+ändern, `holidaysAtWorkLocation` und `holidaysForSalon` sind unverändert, die Bedeutung der beiden Regelfelder ebenso.
+
+**Bekannte Grenzen.**
+
+- Die Überstundenausgleich-Buchung bei „Nach Schichtplan“ (`scheduledLeaveMinutes`, SHIFT_BASED-Zweig) kennt weder Feiertage noch
+  Betriebstage: Folge-Ticket #1195.
+- Ein Monatswechsel innerhalb einer Woche zählt bei „Nach Schichtplan“ mit weniger Vertragstagen mehr Vertragstage im Wochenfortschritt:
+  Folge-Ticket #1196 (nicht durch #1191 entstanden).
+- Unverändert, weil weder Soll noch Preis: Anwesenheits- und Tagesstatus, Team-Woche, offene Punkte, Tagesliste im Stundennachweis,
+  Kalender-Abo, Schicht-Erinnerungen, § 18 und § 4 Abs. 4 JArbSchG (nur gesetzliche Feiertage), Besetzungszählung im Dienstplan,
+  Wochenkapazität (`getShiftBasedLeaveDaysForWeek`), und der schon vorher bestehende Preis 0,5 eines halben Antrags an einem gesetzlichen
+  Feiertag.
+
+**Auswirkung auf die Kontexte.** Zeiterfassung: Die Lücken-Erinnerungen (`attendance-checker.ts`) lesen `gapHolidayDatesByEmp`, ein ganz
+freier Tag wird nicht mehr als fehlend gemeldet; keine Regel des Kontexts ändert sich. Abwesenheiten: Preis in `resolveLeaveDays` und die
+Überstundenausgleich-Minuten ohne „Nach Schichtplan“. Schichtplanung: Planungs-Soll über die Facade. Arbeitszeitkonto: Sollminderung und
+Lückenprüfungen. Kompositionsschicht: nur das Durchreichen der Regeln an `monthlyHoursMonthSollMinutes`. Unterbau: das neue Modul
+(Erweiterung) und der Wert für `null` (Semantikänderung).

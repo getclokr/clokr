@@ -23,3 +23,6 @@ post|0,2|audit-1156-carryover-deadline-time|script|audit-1156-carryover-deadline
 # #1187/#1189: SHIFT_BASED holidays and sick days without a shift, new against the v2.1.1 rule
 # (read-only). Exit 2 lists months, which is information, not a failure.
 post|0,2|audit-1187-shift-lost-time|script|audit-1187-shift-lost-time.ts --all-tenants
+# #1191: company rule 24./31.12., months and leave prices against the stored figures
+# (read-only). Exit 2 lists findings, which is information, not a failure.
+post|0,2|audit-1191-company-day-soll|script|audit-1191-company-day-soll.ts --all-tenants

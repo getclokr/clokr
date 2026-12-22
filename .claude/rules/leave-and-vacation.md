@@ -38,6 +38,14 @@ BUrlG §3/§7, EuGH carry-over rules, cross-year splitting, dynamic recalc, FIFO
   the statutory floor is applied afterwards by the regular-entitlement formula. A settings or
   classification change writes no row by itself; new years, the #445 zero heal and the audited
   #447/#450 recomputes read the current value. No reader rebuilds the chain.
+- **The company rule 24./31.12. is priced in one place (Issue #1191).** `resolveLeaveDays()`
+  (`contexts/absence/leave-days.ts`): a `FULL_DAY_OFF` date costs no leave day (like a holiday), a
+  `HALF_DAY` date half of what it costs, for every leave type and schedule type; a half-day request
+  costs 0 on a free date and 0.5 on a half one (§ 1, § 3 Abs. 1 BUrlG: leave releases from a work
+  obligation). The non-SHIFT_BASED Überstundenausgleich minutes (`scheduledLeaveMinutes`) mirror the
+  saldo credit; the SHIFT_BASED branch ignores holidays and company days (#1195). Stored prices are
+  never repriced implicitly; `scripts/audit-1191-company-day-soll.ts` lists the differing rows.
+  The Soll side is § Saldo Calculation, „Company rule 24./31.12.“.
 - **A changed hire date moves the entitlement rows in one place (Issue #961).**
   `syncVacationEntitlementsForHireDateChange()` (`contexts/absence/hire-date-entitlements.ts`), invariant-carrying in
   the `PATCH /employees/:id` transaction: leave (pending or effective) before a LATER hire date is a 409
