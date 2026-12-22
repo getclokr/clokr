@@ -54,16 +54,16 @@
       "@fastify/swagger>esbuild": "0.21.5",
       "@hono/node-server": ">=1.19.10",
       "hono": ">=4.12.25",
-      "minimatch": ">=10.2.3",
+      "minimatch": ">=11.0.7",
       "tar": ">=7.5.12",
-      "cross-spawn": ">=7.0.5",
+      "cross-spawn": ">=7.1.1",
       "glob": ">=10.5.0",
       "fast-jwt": ">=6.3.4",
       "defu": ">=6.1.5",
       "lodash": ">=4.18.0",
       "fast-uri": ">=4.1.3",
       "fast-xml-builder": ">=1.1.7",
-      "vite": ">=8.0.16",
+      "vite": ">=8.3.7",
       "form-data": ">=4.0.6",
       "brace-expansion": "^5.0.11",
       "sharp": ">=0.35.4",
@@ -75,7 +75,7 @@
       "prettier": "3.9.10",
       "@playwright/test": "1.60.0",
       "deepmerge-ts": ">=8.0.0",
-      "mysql2": ">=3.22.0",
+      "mysql2": ">=3.25.0",
       "source-map-js": ">=1.2.2",
       "undici": ">=8.12.2",
       "body-parser": ">=2.4.0",
@@ -94,7 +94,8 @@
       "@babel/types@7.29.11>@babel/helper-string-parser": "7.29.11",
       "@shikijs/core>hast-util-to-html": "9.0.6",
       "hast-util-to-html>mdast-util-to-hast": "13.2.1",
-      "hast-util-to-html>stringify-entities": "4.0.4"
+      "hast-util-to-html>stringify-entities": "4.0.4",
+      "parse5": ">=8.1.1"
     }
   }
 }

@@ -17,6 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { getTestApp, closeTestApp, seedTestData, cleanupTestData, grantSystemRole } from "./setup";
+import { saldoSnapshotPeriodBounds } from "./test-dates";
 import { leaveTypeFields } from "../contexts/absence/leave-type";
 import { calcLeaveAbsenceMinutesTz, getTenantTimezone } from "../contexts/working-time-account";
 import { getHolidays, STATE_MAP } from "../contexts/platform/holidays";
@@ -49,6 +50,19 @@ function computeRequestMonday(now: Date): string {
     );
   }
   throw new Error("computeRequestMonday: exceeded bound without a non-holiday Monday");
+}
+
+/**
+ * Period bounds of the calendar month BEFORE the request Monday's month, for a closed snapshot.
+ * The confirmed carry-over gate reads the newest MONTHLY snapshot of any month
+ * (`getConfirmedCarryOver` without `periodStartBefore`), while the #446 gate refuses a request
+ * range touching a closed month with 409 LEAVE_MONTH_CLOSED before the balance gate runs. So the
+ * closed month must precede the relative request month, never be a fixed month the date can reach.
+ */
+function closedMonthBefore(requestMonday: string): { start: Date; end: Date } {
+  const [year, month] = requestMonday.split("-").map(Number);
+  // Month index `month - 2` is the previous month; Date.UTC rolls January back to December.
+  return saldoSnapshotPeriodBounds(new Date(Date.UTC(year, month - 2, 15)));
 }
 
 describe("Überstundenausgleich — ONE formula for gate, booking and preview (Issue #468, D-01)", () => {
@@ -479,13 +493,14 @@ describe("Überstundenausgleich — ONE formula for gate, booking and preview (I
 
   it("POST gate: FLEXTIME with confirmed carry-over of 4h (no tolerance) rejects an 8h request — requested 8, available 4 (RED: 201)", async () => {
     const requestMonday = computeRequestMonday(new Date());
+    const closed = closedMonthBefore(requestMonday);
 
     await app.prisma.saldoSnapshot.create({
       data: {
         employeeId: f1EmployeeId,
         periodType: "MONTHLY",
-        periodStart: new Date("2027-01-01T00:00:00Z"),
-        periodEnd: new Date("2027-01-31T00:00:00Z"),
+        periodStart: closed.start,
+        periodEnd: closed.end,
         workedMinutes: 0,
         expectedMinutes: 0,
         balanceMinutes: 0,
@@ -507,7 +522,7 @@ describe("Überstundenausgleich — ONE formula for gate, booking and preview (I
       expect(body.available).toBeCloseTo(4, 5);
     } finally {
       await app.prisma.saldoSnapshot.deleteMany({
-        where: { employeeId: f1EmployeeId, periodStart: new Date("2027-01-01T00:00:00Z") },
+        where: { employeeId: f1EmployeeId, periodStart: closed.start },
       });
     }
   });
@@ -518,13 +533,14 @@ describe("Überstundenausgleich — ONE formula for gate, booking and preview (I
     const requestTuesdayDate = new Date(requestMondayDate);
     requestTuesdayDate.setUTCDate(requestTuesdayDate.getUTCDate() + 1);
     const requestTuesday = requestTuesdayDate.toISOString().slice(0, 10);
+    const closed = closedMonthBefore(requestMonday);
 
     await app.prisma.saldoSnapshot.create({
       data: {
         employeeId: f1EmployeeId,
         periodType: "MONTHLY",
-        periodStart: new Date("2027-02-01T00:00:00Z"),
-        periodEnd: new Date("2027-02-28T00:00:00Z"),
+        periodStart: closed.start,
+        periodEnd: closed.end,
         workedMinutes: 0,
         expectedMinutes: 0,
         balanceMinutes: 0,
@@ -559,7 +575,7 @@ describe("Überstundenausgleich — ONE formula for gate, booking and preview (I
       ).toBe(requestMonday);
     } finally {
       await app.prisma.saldoSnapshot.deleteMany({
-        where: { employeeId: f1EmployeeId, periodStart: new Date("2027-02-01T00:00:00Z") },
+        where: { employeeId: f1EmployeeId, periodStart: closed.start },
       });
     }
   });

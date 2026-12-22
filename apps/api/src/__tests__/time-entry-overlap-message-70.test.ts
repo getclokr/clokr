@@ -29,6 +29,7 @@ import { fromZonedTime } from "date-fns-tz";
 import { getTestApp, seedTestData, cleanupTestData, createTestSalon } from "./setup";
 import { nextWeekdayStr, pastDateStr, TEST_TZ } from "./test-dates";
 import { normalizeRolePermissions, roleNameKey } from "../contexts/platform";
+import { dayLabelDe } from "../utils/day-label-de";
 
 const PASSWORD = "test1234";
 const NEUTRAL = "Überschneidung mit einem bestehenden Eintrag dieses Tages.";
@@ -208,7 +209,7 @@ describe("Issue #70 — overlap answers are a clean 409 whose wording follows th
       });
       expect(res.statusCode, res.body).toBe(409);
       expect(JSON.parse(res.body).error).toBe(
-        `Überschneidung mit bestehendem Eintrag vom ${day.split("-").reverse().join(".")} (13:00 – 15:00)`,
+        `Überschneidung mit bestehendem Eintrag vom ${dayLabelDe(day)} (13:00 – 15:00)`,
       );
     });
 
