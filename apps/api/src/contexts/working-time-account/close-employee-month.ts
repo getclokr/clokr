@@ -315,6 +315,17 @@ export type CloseMonthResult = {
    */
   rosterLeaveNoShift: { sollReliefMinutes: number; balanceDeltaMinutes: number };
 
+  /**
+   * Issue #1188 (owner decision 22.12.2026) - SHIFT_BASED only: the planned roster netto the person
+   * still owes inside [effectiveStart, effectiveEnd] after relief. It is R (the `rosterMinutes`
+   * passed to `calcShiftBasedSaldo`: netto of the planned shifts on uncovered days, with the
+   * § 11 JArbSchG break for minors via `rosterPlannedNettoByDate`) plus half the planned netto of
+   * a day covered only by half-day leave/absence rows. A display figure (the clock's day goal in
+   * `computeWeekProgress`) that no saldo, snapshot, report or Monatsabschluss reads. 0 for every
+   * other schedule type, for a no-contract schedule and for an early return.
+   */
+  rosterGoalMinutes: number;
+
   // Gap detection results (for warning UX in 76.28)
   gaps: WorkdayGap[];
   coveredDates: Set<string>;
@@ -992,6 +1003,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
         overtimeCompensationMinutes: 0,
         accountCorrectionMinutes: 0,
         rosterLeaveNoShift: { sollReliefMinutes: 0, balanceDeltaMinutes: 0 },
+        rosterGoalMinutes: 0,
         gaps: [],
         coveredDates: new Set<string>(),
       };
@@ -1304,6 +1316,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
   let absenceMinutes = 0;
   let shiftBalanceOverride: number | null = null;
   let rosterLeaveNoShift = { sollReliefMinutes: 0, balanceDeltaMinutes: 0 }; // Issue #1136
+  let rosterGoalMinutes = 0; // Issue #1188
 
   if (scheduleType === "SHIFT_BASED") {
     // ── SHIFT_BASED branch ────────────────────────────────────────────────
@@ -1346,6 +1359,32 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       if (coveredDates.has(shDs)) continue;
       shiftMinutes += netto;
     }
+
+    // Issue #1188: the day goal is R plus the remainder of half-day days. R drops a half-day day
+    // completely (findMissingWorkdays covers it), but the person still works the other half of the
+    // planned shift: keep netto x 0.5, the factor shiftBasedLeaveRelief() applies to a half-day
+    // planned day. A holiday, a Berufsschule date or a full-day row wins, and two half-day rows on
+    // one date (e.g. a leave request and an absence) make a full day.
+    const coveredHalvesByDate = new Map<string, number>(); // a full-day row counts as two halves
+    for (const row of [...approvedLeave, ...absences]) {
+      // Clipped before iterating: a long row (Elternzeit) must not walk beyond the window.
+      const from = row.startDate < effectiveStart ? effectiveStart : row.startDate;
+      const to = row.endDate > effectiveEnd ? effectiveEnd : row.endDate;
+      if (from > to) continue;
+      iterateDaysInTz(from, to, tz, (_dow, dateStr) => {
+        coveredHalvesByDate.set(
+          dateStr,
+          (coveredHalvesByDate.get(dateStr) ?? 0) + (row.halfDay ? 1 : 2),
+        );
+      });
+    }
+    let halfDayRemainder = 0;
+    for (const [shDs, netto] of plannedNettoByDate) {
+      if (shDs > effectiveEndStr || coveredHalvesByDate.get(shDs) !== 1) continue;
+      if (holidayDateStrings.has(shDs) || bsPriority.dates.has(shDs)) continue;
+      halfDayRemainder += netto / 2;
+    }
+    rosterGoalMinutes = Math.round(shiftMinutes + halfDayRemainder);
 
     // C_net = contract Ø-Methode Soll (via calcExpectedMinutesTz) minus leave/absence credits
     // (Ausfallprinzip). VOCATIONAL_SCHOOL + source=PATTERN excluded from credit loop — handled
@@ -1713,6 +1752,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     rosterLeaveNoShift: isNoContractSchedule(schedule)
       ? { sollReliefMinutes: 0, balanceDeltaMinutes: 0 }
       : rosterLeaveNoShift,
+    rosterGoalMinutes: isNoContractSchedule(schedule) ? 0 : rosterGoalMinutes,
     gaps,
     coveredDates,
   };
@@ -1768,7 +1808,11 @@ export type WeekProgress = {
   toDateSollMinutes: number;
   /** The Ist of the part of the week up to and including yesterday (issue #438). */
   toDateWorkedMinutes: number;
-  /** Issue #596 (#845): today's net Soll (the day goal of the clock), same core, today alone. */
+  /**
+   * Issue #596 (#845): today's day goal of the clock, same core, today alone. A SHIFT_BASED piece
+   * answers with today's planned roster netto after relief (`rosterGoalMinutes`, Issue #1188),
+   * every other schedule type with today's net Soll.
+   */
   todaySollMinutes: number;
 };
 
@@ -1977,6 +2021,9 @@ export async function computeWeekProgress(
 
     // Issue #596 (#845): today's own Soll — the piece's core on the one day, no entries (the
     // goal of the day, not its saldo; today still never counts towards the saldo, #438).
+    // Issue #1188 (owner decision 22.12.2026): a SHIFT_BASED day goal is today's planned roster
+    // netto after relief, not the contract average day of C_net; week Soll and the to-date pair
+    // keep C_net.
     if (todayStr >= piece.start && todayStr <= piece.end) {
       const todayResult = closeEmployeeMonth({
         ...sharedPieceInput,
@@ -1987,7 +2034,10 @@ export async function computeWeekProgress(
         entries: [],
         holidayDateStrings: new Set([...pieceHolidays].filter((d) => d === todayStr)),
       });
-      todaySollMinutes = todayResult.expectedMinutes;
+      todaySollMinutes =
+        String(schedule.type ?? "") === "SHIFT_BASED"
+          ? todayResult.rosterGoalMinutes
+          : todayResult.expectedMinutes;
     }
 
     // The piece clipped to <= yesterday, with its entries — to-date Soll and Ist (issue #438:
