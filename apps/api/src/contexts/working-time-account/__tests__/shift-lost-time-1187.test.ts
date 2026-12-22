@@ -337,7 +337,12 @@ describe("Issue #1187 - a holiday on a usual day relieves the lost time (pure co
       holidays: [dec(21), dec(25)],
       refs: [...MONDAYS.map(N900), ...FRIDAYS.map(N900)],
     };
-    expect(monthRelief(setup)).toBe(1500);
+    // 900 + 900 + 375 + 375 scaled into 1500: 529 per holiday date, 441 for the sick row (the
+    // rounding per date and per row leaves 1 minute of the room).
+    const r = weekRelief(setup);
+    expect(r.holidayMinutes).toBe(1058);
+    expect(r.creditMinutes).toBe(441);
+    expect(monthRelief(setup)).toBe(1499);
   });
 
   it("absence plus long-day holiday: the holiday takes the room that is left (375)", () => {

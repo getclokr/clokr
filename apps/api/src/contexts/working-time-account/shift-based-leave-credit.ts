@@ -10,13 +10,14 @@
  * PURITY CONTRACT: pure — no DB, no network, no `Date.now()`, no side effects. Matches
  * `close-employee-month.ts`'s own purity contract.
  *
- * D-05 — the caller (`close-employee-month.ts`) passes an EMPTY statutory-holiday set to
- * `leaveDaysPerWeek()`, deliberately, on this (saldo) side: SHIFT_BASED contract Soll (`avgWorkMinutesCore`) is not
- * holiday-reduced at all today (a holiday is not deducted, §615 nets the gap), so a
- * holiday that falls inside a leave range keeps being a Soll-free day via the leave
- * itself, exactly as before this module existed. Feeding statutory holidays into the week
- * count here would also create a new live-vs-close divergence (the live path filters
- * holidays to an open window; the close path sees the full month) that does not exist today.
+ * D-05 — the caller (`close-employee-month.ts`) passes NO statutory-holiday set into the
+ * week count of the CONTRACT-basis (vacation) credit: the contract-week distribution of
+ * `leaveDaysPerWeek()` prices vacation at the contract average day (#429), whatever holidays the
+ * week has. Issue #1187 superseded D-05 for the holidays themselves: a holiday at the work
+ * location on a usual day (or with a planned shift) now takes the LOST working time off the Soll
+ * (§ 2 Abs. 1 EFZG). The contract Soll (`calcExpectedMinutesTz`) is still not holiday-reduced; the
+ * relief is computed by `shiftBasedLeaveRelief()` and subtracted from it, and the holiday claims its
+ * date first so vacation and sickness do not relieve that day a second time.
  *
  * Issue #448 (D-03): the caller DOES pass `bsDatesInMonth` into that same third argument —
  * a Berufsschultag is not a statutory holiday and is computed identically from the `absences`
@@ -29,6 +30,68 @@
  */
 
 import { calcExpectedMinutesTz, dateStrInTz } from "./timezone";
+
+/** Issues #1187 / #1189 - how many preceding weeks of the same weekday make up the usual shift. */
+export const USUAL_NETTO_LOOKBACK_WEEKS = 13;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The calendar day `days` days after `dayStr` ("YYYY-MM-DD"), pure UTC string-day arithmetic. */
+function shiftDayStr(dayStr: string, days: number): string {
+  return new Date(Date.parse(dayStr + "T00:00:00Z") + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Issues #1187 / #1189 - THE window of the reference weeks of an input window that starts on
+ * `firstDayStr`: the {@link USUAL_NETTO_LOOKBACK_WEEKS} weeks before it, `fromStr`..`toStr`
+ * inclusive. `from` / `to` are the same days as UTC midnight, the calendar-day bounds of the
+ * `@db.Date` column `Shift.date` (Issue #493).
+ */
+export function usualNettoReferenceRange(firstDayStr: string): {
+  fromStr: string;
+  toStr: string;
+  from: Date;
+  to: Date;
+} {
+  const fromStr = shiftDayStr(firstDayStr, -USUAL_NETTO_LOOKBACK_WEEKS * 7);
+  const toStr = shiftDayStr(firstDayStr, -1);
+  return {
+    fromStr,
+    toStr,
+    from: new Date(fromStr + "T00:00:00Z"),
+    to: new Date(toStr + "T00:00:00Z"),
+  };
+}
+
+/**
+ * Issues #1187 / #1189 - the working time a SHIFT_BASED person loses on `dateStr` through a holiday
+ * (§ 2 Abs. 1 EFZG) or an unplanned sick day (§ 4 Abs. 1 EFZG, Ausfallprinzip). The ONE place of
+ * the ranking:
+ *   1. the planned shift netto of that date;
+ *   2. else the mean planned netto of the same weekday on `dateStr - 7k` days, k = 1..13, over the
+ *      dates that have a shift (unrounded - the caller rounds);
+ *   3. else the contract average day.
+ */
+export function shiftBasedLostDayMinutes(input: {
+  dateStr: string;
+  plannedNettoByDate: ReadonlyMap<string, number>;
+  referenceNettoByDate: ReadonlyMap<string, number>;
+  contractAverageDayMinutes: number;
+}): number {
+  const { dateStr, plannedNettoByDate, referenceNettoByDate, contractAverageDayMinutes } = input;
+  const planned = plannedNettoByDate.get(dateStr);
+  if (planned !== undefined) return planned;
+
+  let sum = 0;
+  let weeks = 0;
+  for (let k = 1; k <= USUAL_NETTO_LOOKBACK_WEEKS; k++) {
+    const netto = referenceNettoByDate.get(shiftDayStr(dateStr, -7 * k)) ?? 0;
+    if (netto <= 0) continue;
+    sum += netto;
+    weeks++;
+  }
+  return weeks > 0 ? sum / weeks : contractAverageDayMinutes;
+}
 
 /**
  * Structural shape of one `LeaveWeek` (`contexts/absence`, `leaveDaysPerWeek()`), declared
@@ -49,7 +112,8 @@ export type LeaveWeekShares = { weekMonday: string; dayShares: ReadonlyMap<strin
  *
  * Per ISO week (Mon..Sun): the week's leave-day count (`leaveDaysPerWeek`, D-01/D-02,
  * empty holiday set per D-05) times `daily = weeklyHours × 60 ÷ contractWorkDaysPerWeek`
- * (D-04) is distributed over the week's `dayShares`, restricted to the week's intersection
+ * (D-04) - or, when `dayMinutes` is given, the value `dayMinutes(date)` of each date (the lost time
+ * of #1189) - is distributed over the week's `dayShares`, restricted to the week's intersection
  * with `[effectiveStart, monthEnd]` (the "week-part"). The week-part's total is capped at
  * that part's OWN contract Soll (`calcExpectedMinutesTz`, D-08) — scaling every date's
  * share within the part by `min(1, cap / uncapped)` — so a week-part can never go negative
@@ -68,6 +132,7 @@ export function shiftBasedLeaveCreditByDate(
   effectiveStart: Date,
   monthEnd: Date,
   tz: string,
+  dayMinutes?: (dateStr: string) => number,
 ): Map<string, number> {
   const result = new Map<string, number>();
 
@@ -100,7 +165,7 @@ export function shiftBasedLeaveCreditByDate(
     const inPart: Array<[string, number]> = [];
     for (const [dateStr, share] of week.dayShares) {
       if (dateStr < partStartStr || dateStr > partEndStr) continue;
-      const minutes = share * daily;
+      const minutes = share * (dayMinutes ? dayMinutes(dateStr) : daily);
       inPart.push([dateStr, minutes]);
       uncapped += minutes;
     }

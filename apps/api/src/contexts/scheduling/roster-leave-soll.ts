@@ -157,6 +157,11 @@ export async function shiftBasedLeaveMinutesByEmp(
         rangeEnd: dayStart(runTo),
         tz,
         plannedNettoByDate,
+        // Issues #1187 / #1189: not yet supplied by the roster - it still prices holidays through
+        // `claimSetFor` and has no reference weeks or absence rows here.
+        referenceNettoByDate: new Map<string, number>(),
+        holidayDateStrings: new Set<string>(),
+        absences: [],
         bsPriority: bsDayPriority(bsInRun, tz),
         claimed: input.claimSetFor(emp.id),
       });

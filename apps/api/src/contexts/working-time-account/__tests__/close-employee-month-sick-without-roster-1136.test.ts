@@ -265,19 +265,26 @@ describe("Issue #1136 - second real case: 25 h / 4 days, usual workdays Mon Tue 
     expect(run(SB_25_4_MO_DI_MI_FR, [], roster, []).expectedMinutes).toBe(6375);
   });
 
-  it("week 16.-20.11., sick all week without a shift: Mon, Tue, Wed, Fri 375 each, Thu 0, exactly 1500", () => {
+  // Issue #1189: a sick day without a shift now takes the usual netto of its weekday in the
+  // preceding weeks (this roster: Mon and Fri 480, Tue and Wed 270), not the O-day of 375.
+  it("week 16.-20.11., sick all week without a shift: Mon and Fri 480, Tue and Wed 270, Thu 0, exactly 1500", () => {
     // Pre-fix (#429 rule): 0 for the whole week - an unplanned sick day relieved nothing.
     const week: Leave[] = [{ s: nov(16), e: nov(20), code: "SICK" }];
     expect(relief(SB_25_4_MO_DI_MI_FR, week, roster)).toBe(1500);
-    for (const day of [16, 17, 18, 20]) {
+    for (const [day, minutes] of [
+      [16, 480],
+      [17, 270],
+      [18, 270],
+      [20, 480],
+    ] as const) {
       expect(
         relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(day), e: nov(day), code: "SICK" }], roster),
-      ).toBe(375);
+      ).toBe(minutes);
     }
     expect(relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(19), e: nov(19), code: "SICK" }], roster)).toBe(0);
   });
 
-  it("week 10.-13.11.: Tue 10. and Wed 11. keep their planned netto (270), Thu 12. 0, Fri 13. the O-day 375", () => {
+  it("week 10.-13.11.: Tue 10. and Wed 11. keep their planned netto (270), Thu 12. 0, Fri 13. the usual Friday 480", () => {
     // Pre-fix: 540 (the two planned days only), Fri 13. relieved nothing.
     expect(relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(10), e: nov(10), code: "SICK" }], roster)).toBe(
       270,
@@ -287,10 +294,10 @@ describe("Issue #1136 - second real case: 25 h / 4 days, usual workdays Mon Tue 
     );
     expect(relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(12), e: nov(12), code: "SICK" }], roster)).toBe(0);
     expect(relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(13), e: nov(13), code: "SICK" }], roster)).toBe(
-      375,
+      480, // Issue #1189: Fri 6.11. was planned with 480
     );
     expect(relief(SB_25_4_MO_DI_MI_FR, [{ s: nov(10), e: nov(13), code: "SICK" }], roster)).toBe(
-      270 + 270 + 0 + 375,
+      270 + 270 + 0 + 480,
     );
   });
 
@@ -298,11 +305,11 @@ describe("Issue #1136 - second real case: 25 h / 4 days, usual workdays Mon Tue 
     expect(relief(SB_25_4_MO_DI_MI_FR, [vacation], roster)).toBe(375);
   });
 
-  it("month C_net = 6375 - 915 (week 10.-13.) - 1500 (week 16.-20.) - 375 (vacation) = 3585", () => {
+  it("month C_net = 6375 - 1020 (week 10.-13.) - 1500 (week 16.-20.) - 375 (vacation) = 3480", () => {
     // Pre-fix: 6375 - 540 - 375 = 5460 (only the planned Tue 10. / Wed 11. relieved).
     const r = run(SB_25_4_MO_DI_MI_FR, [...sickRows, vacation], roster, []);
-    expect(r.expectedMinutes).toBe(3585);
-    expect(r.rosterLeaveNoShift.sollReliefMinutes).toBe(375 + 1500);
+    expect(r.expectedMinutes).toBe(3480);
+    expect(r.rosterLeaveNoShift.sollReliefMinutes).toBe(480 + 1500);
   });
 });
 
