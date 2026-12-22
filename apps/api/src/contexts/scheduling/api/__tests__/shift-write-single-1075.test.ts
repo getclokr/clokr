@@ -15,6 +15,7 @@ import {
   auditRowsFor,
 } from "../../../../__tests__/setup";
 import { pastDateStr, todayStr } from "../../../../__tests__/test-dates";
+import { dayLabelDe } from "../../../../utils/day-label-de";
 import {
   day,
   liveShifts,
@@ -72,7 +73,10 @@ describe("single shift writes — one gate (Issue #1075)", () => {
         code: "ARBZG_VIOLATION_DAILY_MAX",
         canForce: false,
       });
-      expect(json.message).toContain(day(1).split("-").reverse().join("."));
+      // day(1) is relative to the run date, so it is expected through the product formatter in the
+      // glossary form without leading zeros (Issue #1168); a hand-padded string only matched while
+      // day and month were both two-digit. The words around it keep "2.1." from matching "12.1.".
+      expect(json.message).toContain(`am ${dayLabelDe(day(1))} beträgt`);
 
       const forced = await post(body, "?force=true");
       expect(forced.statusCode, forced.body).toBe(422);
@@ -134,9 +138,7 @@ describe("single shift writes — one gate (Issue #1075)", () => {
       const refused = await post(body);
       expect(refused.statusCode, refused.body).toBe(409);
       expect(JSON.parse(refused.body).message).toContain(
-        "zwischen Schichtende am " +
-          day(1).split("-").reverse().join(".") +
-          " und neuem Beginn liegen nur 9.0h",
+        "zwischen Schichtende am " + dayLabelDe(day(1)) + " und neuem Beginn liegen nur 9.0h",
       );
       const forced = await post(body, "?force=true");
       expect(forced.statusCode, forced.body).toBe(201);
