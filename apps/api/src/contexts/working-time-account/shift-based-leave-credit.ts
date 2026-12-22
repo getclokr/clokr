@@ -18,7 +18,8 @@
  * (§ 2 Abs. 1 EFZG). The contract Soll (`calcExpectedMinutesTz`) is still not holiday-reduced; the
  * relief is computed by `shiftBasedLeaveRelief()` and subtracted from it, and the holiday claims its
  * date first so vacation and sickness do not relieve that day a second time. Which days are usual is
- * proven by the roster where there is one: see {@link shiftBasedLostDayMinutes}.
+ * decided by the "übliche Arbeitstage" Angabe, and only without one by the roster: see
+ * {@link shiftBasedLostDayMinutes}.
  *
  * Issue #448 (D-03): the caller DOES pass `bsDatesInMonth` into that same third argument —
  * a Berufsschultag is not a statutory holiday and is computed identically from the `absences`
@@ -69,31 +70,45 @@ export function usualNettoReferenceRange(firstDayStr: string): {
  * (§ 2 Abs. 1 EFZG) or an unplanned sick day (§ 4 Abs. 1 EFZG, Ausfallprinzip). The ONE place of
  * the ranking:
  *   1. the planned shift netto of that date;
- *   2. else the mean planned netto of the same weekday on `dateStr - 7k` days, k = 1..13, over the
+ *   2. with a recorded "übliche Arbeitstage" Angabe (`usualWorkDays` non-empty) the Angabe ALONE
+ *      decides which weekdays are usual: 0 on any other weekday, whatever the roster did before;
+ *   3. else the mean planned netto of the same weekday on `dateStr - 7k` days, k = 1..13, over the
  *      dates that have a shift (unrounded - the caller rounds);
- *   2b. else 0 when the reference weeks hold any planned shift (any weekday): a weekday the roster
- *      never used there is not a usual day, so no working time is lost (§ 2 Abs. 1 EFZG,
- *      Lohnausfallprinzip). The reference weeks are the weeks BEFORE the ISO week of `dateStr`,
- *      within the same 91 days: the day's own week is shaped by the holiday or the sickness and
- *      proves nothing;
- *   3. else (no roster evidence at all) the contract average day. Whether the date is a usual day is
- *      then the caller's question: the "übliche Arbeitstage" Angabe, or without one the #1136
- *      contract-week distribution.
+ *   4. else, only WITHOUT an Angabe, 0 when the reference weeks hold any planned shift (any
+ *      weekday): a weekday the roster never used there is not a usual day, so no working time is
+ *      lost (§ 2 Abs. 1 EFZG, Lohnausfallprinzip). The reference weeks are the weeks BEFORE the ISO
+ *      week of `dateStr`, within the same 91 days: the day's own week is shaped by the holiday or
+ *      the sickness and proves nothing;
+ *   5. else the contract average day (a usual day of the Angabe without a reference shift, or no
+ *      roster evidence at all - then, without an Angabe, whether the date is a usual day is the
+ *      caller's question: the #1136 contract-week distribution).
  */
 export function shiftBasedLostDayMinutes(input: {
   dateStr: string;
+  /** The Angabe (`usualWorkDaysFrom()`), 0=Sun..6=Sat; empty = none recorded. */
+  usualWorkDays: readonly number[];
   plannedNettoByDate: ReadonlyMap<string, number>;
   referenceNettoByDate: ReadonlyMap<string, number>;
   contractAverageDayMinutes: number;
 }): number {
-  const { dateStr, plannedNettoByDate, referenceNettoByDate, contractAverageDayMinutes } = input;
+  const {
+    dateStr,
+    usualWorkDays,
+    plannedNettoByDate,
+    referenceNettoByDate,
+    contractAverageDayMinutes,
+  } = input;
   const planned = plannedNettoByDate.get(dateStr);
   if (planned !== undefined) return planned;
+
+  const dow = new Date(dateStr + "T00:00:00Z").getUTCDay();
+  const angabe = usualWorkDays.length > 0;
+  if (angabe && !usualWorkDays.includes(dow)) return 0;
 
   let sum = 0;
   let weeks = 0;
   let rosterInWindow = false;
-  const daysSinceMonday = (new Date(dateStr + "T00:00:00Z").getUTCDay() + 6) % 7;
+  const daysSinceMonday = (dow + 6) % 7;
   for (let back = 1; back <= USUAL_NETTO_LOOKBACK_WEEKS * 7; back++) {
     const netto = referenceNettoByDate.get(shiftDayStr(dateStr, -back)) ?? 0;
     if (netto <= 0) continue;
@@ -103,7 +118,7 @@ export function shiftBasedLostDayMinutes(input: {
     weeks++;
   }
   if (weeks > 0) return sum / weeks;
-  return rosterInWindow ? 0 : contractAverageDayMinutes;
+  return !angabe && rosterInWindow ? 0 : contractAverageDayMinutes;
 }
 
 /**

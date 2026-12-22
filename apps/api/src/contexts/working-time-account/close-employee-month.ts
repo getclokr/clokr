@@ -745,9 +745,10 @@ export type ShiftBasedLeaveRelief = {
  * Issue #1187: `holidayDateStrings` are the holidays at the work location. A holiday comes FIRST
  * (§ 3 Abs. 2 BUrlG, § 4 Abs. 2 EFZG - the holiday causes the loss, not the leave or sickness): it
  * takes the lost time of its day (`shiftBasedLostDayMinutes`) and claims the date before any leave
- * row, and the caller's absence rows find it claimed. A weekday without any planned shift in the 13
- * weeks before, while the weeks before the day's own hold other shifts, is not a usual day: its lost
- * time is 0, so it is neither relieved nor a candidate (holiday and sick day alike).
+ * row, and the caller's absence rows find it claimed. A recorded "übliche Arbeitstage" Angabe alone
+ * decides which weekdays are usual. Only WITHOUT an Angabe a weekday without any planned shift in
+ * the 13 weeks before, while the weeks before the day's own hold other shifts, is not a usual day:
+ * its lost time is 0, so it is neither relieved nor a candidate (holiday and sick day alike).
  * `referenceNettoByDate` is the netto per day
  * of the person's planned shifts including the reference weeks (`usualNettoReferenceRange`).
  * `absences` are the rows the CALLER books: they are only read here to know how much of each week
@@ -833,7 +834,7 @@ export function shiftBasedLeaveRelief(input: {
   // Issue #1136 (owner decision 26.11.2026) - a ROSTER-basis row (sick, Sonderurlaub) on a day
   // WITHOUT a planned shift relieves the day when it is a usual workday of the Angabe (a non-usual
   // day stays 0, even if the person occasionally works on it); with an empty Angabe the vacation
-  // contract-week distribution applies. A weekday the reference weeks' roster never used is not
+  // contract-week distribution applies, and a weekday the reference weeks' roster never used is not
   // usual either (`lostMinutes` below is 0). Phorest is not reliably maintained for absences, so the
   // approved request is the source. The candidates are priced by the SAME two kernels the CONTRACT
   // credit uses, so the Angabe, the Berufsschule exclusion and the per-week-part cap are not
@@ -846,22 +847,23 @@ export function shiftBasedLeaveRelief(input: {
   const weeklyHours = Number(schedule.weeklyHours ?? 0);
   const contractAverageDayMinutes =
     contractWorkDaysPerWeek > 0 ? (weeklyHours * 60) / contractWorkDaysPerWeek : 0;
-  // The lost time of a day. 0 = the reference weeks have a roster but never this weekday: nothing is
-  // lost, so the day is no candidate at all (a candidate would take a share of the contract week).
+  // The lost time of a day. 0 = not a usual day (outside the Angabe, or - without one - the
+  // reference weeks have a roster but never this weekday): nothing is lost, so the day is no
+  // candidate at all (a candidate would take a share of the contract week).
   const lostMinutes = (dateStr: string) =>
     shiftBasedLostDayMinutes({
       dateStr,
+      usualWorkDays,
       plannedNettoByDate,
       referenceNettoByDate,
       contractAverageDayMinutes,
     });
 
   // Issue #1187 - the holidays, BEFORE any leave row. A holiday with a planned shift loses that
-  // shift (any weekday); without one only a usual day loses working time (empty Angabe: any day but
-  // Sunday, the #1136 rule; in both cases not a weekday the reference weeks' roster never used) and
-  // joins the same candidate list as the no-shift sick days. A
-  // Berufsschultag keeps its priority (#1080). The 24./31.12. company rules are not holidays here;
-  // that is an interim state (Issue #1191 will make them reduce the Soll).
+  // shift (any weekday); without one only a usual day loses working time (a day of the Angabe; empty
+  // Angabe: any day but Sunday, the #1136 rule, and not a weekday the reference weeks' roster never
+  // used) and joins the same candidate list as the no-shift sick days. A Berufsschultag keeps its
+  // priority (#1080). The 24./31.12. company rules are not holidays here; Issue #1191 handles them.
   const relievingHolidays = new Set<string>();
   const plannedHolidayNetto = new Map<string, number>();
   for (const dateStr of [...holidayDateStrings].sort()) {

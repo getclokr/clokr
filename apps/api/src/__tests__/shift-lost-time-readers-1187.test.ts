@@ -450,9 +450,9 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
       const expected = [
         { id: personA, expectedMinutes: 5460, balance: 540 },
         { id: personB, expectedMinutes: 5760, balance: 960 },
-        // 6375 - 1125 (absence) - 375 (25.5., capped from 600) = 4875. Friday 1.5. relieves 0:
-        // C's roster holds Mondays only before that week, so Friday is no usual day.
-        { id: personC, expectedMinutes: 4875, balance: 0 },
+        // 6375 - 1125 (absence) - 375 (25.5., capped from 600) - 375 (1.5.) = 4500. Friday is in
+        // C's Angabe, so 1.5. is usual although the roster held Mondays only: the average day.
+        { id: personC, expectedMinutes: 4500, balance: 0 },
       ];
       for (const { id, expectedMinutes, balance } of expected) {
         const single = await computeMonthReportFigures(app, id, 2026, 5);
@@ -472,7 +472,7 @@ describe("Issues #1187 / #1189 - every reader computes the same SHIFT_BASED figu
     for (const [id, expectedMinutes, balance] of [
       [personA, 5460, 540],
       [personB, 5760, 960],
-      [personC, 4875, 0],
+      [personC, 4500, 0],
     ] as const) {
       const closed = await closeMay(id);
       expect(closed.expectedMinutes).toBe(expectedMinutes);

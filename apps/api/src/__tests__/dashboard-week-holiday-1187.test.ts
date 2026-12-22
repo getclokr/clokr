@@ -14,10 +14,16 @@ import { computeWeekProgress } from "../contexts/working-time-account";
 const utcDay = (dayStr: string) => new Date(`${dayStr}T00:00:00Z`);
 const NOW = new Date("2026-12-22T10:00:00Z");
 
+/** The same weekday as `dayStr` in each of the 13 weeks before it. */
+const weeksBefore = (dayStr: string) =>
+  Array.from({ length: 13 }, (_, i) =>
+    new Date(utcDay(dayStr).getTime() - (i + 1) * 7 * 86_400_000).toISOString().slice(0, 10),
+  );
+
 /** The 13 Fridays before the fixture week (25.9. - 18.12.2026). */
-const FRIDAYS = Array.from({ length: 13 }, (_, i) =>
-  new Date(utcDay("2026-12-25").getTime() - (i + 1) * 7 * 86_400_000).toISOString().slice(0, 10),
-);
+const FRIDAYS = weeksBefore("2026-12-25");
+/** The Mondays, Tuesdays and Wednesdays before the fixture week: a roster that never used Fridays. */
+const MON_TO_WED = ["2026-12-21", "2026-12-22", "2026-12-23"].flatMap(weeksBefore);
 
 function shiftSchedule(usualWorkDays: number[]) {
   const hours = (dow: number) => (usualWorkDays.includes(dow) ? 6.25 : 0);
@@ -71,7 +77,7 @@ describe("Issue #1187 - SHIFT_BASED week Soll of a holiday week", () => {
   async function createPerson(
     label: string,
     schedule: ReturnType<typeof shiftSchedule> | typeof FIXED_40H,
-    fridayShifts = false,
+    referenceDays: string[] = [],
   ): Promise<string> {
     const suffix = `${label}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const user = await app.prisma.user.create({
@@ -109,12 +115,12 @@ describe("Issue #1187 - SHIFT_BASED week Soll of a holiday week", () => {
     await app.prisma.overtimeAccount.create({
       data: { employeeId: employee.id, balanceHours: 0 },
     });
-    if (fridayShifts) {
+    if (referenceDays.length > 0) {
       await app.prisma.shift.createMany({
-        data: FRIDAYS.map((friday) => ({
+        data: referenceDays.map((day) => ({
           employeeId: employee.id,
           salonId: seed.salonId,
-          date: utcDay(friday),
+          date: utcDay(day),
           startTime: "08:00",
           endTime: "16:30",
         })),
@@ -133,13 +139,18 @@ describe("Issue #1187 - SHIFT_BASED week Soll of a holiday week", () => {
     expect(await weekSoll(id)).toBe(1125);
   });
 
+  it("relieves the Friday of the Angabe although the roster only used Mon-Wed (1125)", async () => {
+    const id = await createPerson("monwed", shiftSchedule([1, 2, 3, 5]), MON_TO_WED);
+    expect(await weekSoll(id)).toBe(1125);
+  });
+
   it("relieves the usual Friday netto of the 13 preceding weeks (1020)", async () => {
-    const id = await createPerson("fridays", shiftSchedule([1, 2, 3, 5]), true);
+    const id = await createPerson("fridays", shiftSchedule([1, 2, 3, 5]), FRIDAYS);
     expect(await weekSoll(id)).toBe(1020);
   });
 
   it("has no day goal on the holiday", async () => {
-    const id = await createPerson("goal", shiftSchedule([1, 2, 3, 5]), true);
+    const id = await createPerson("goal", shiftSchedule([1, 2, 3, 5]), FRIDAYS);
     const progress = await computeWeekProgress(app, id, new Date("2026-12-25T10:00:00Z"));
     expect(progress!.todaySollMinutes).toBe(0);
   });
