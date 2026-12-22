@@ -98,6 +98,14 @@ FULL calendar month)` (Ø-Methode; a half day reduces by half; one `Math.round()
   `shift-week-shift-based-leave-1142.test.ts`. `sbClaimed` and the Berufsschule priority are
   unchanged. Closed months keep their figures;
   `scripts/audit-1136-shift-sick-without-roster.ts` lists them read-only, corrections only via #599.
+- **SHIFT_BASED day goal (Issue #1188, owner decision 22.12.2026).** The clock's day goal
+  (`GET /dashboard` `today.sollMinutes` = `computeWeekProgress().todaySollMinutes`) of a SHIFT_BASED
+  piece is `closeEmployeeMonth`'s `rosterGoalMinutes` for today: the planned roster netto of an
+  uncovered day (R), or half of it on a day covered only by one half-day leave/absence row. It is 0 on
+  a holiday, a Berufsschule day, a full-day leave/absence day (two half-day rows on one date count as
+  a full day) and a day without a planned shift. Display only, never stored; week Soll, to-date pair,
+  saldo and Monatsabschluss keep C_net. Pinned by `dashboard-today-soll-1188.test.ts` and
+  `close-employee-month-roster-goal-1188.test.ts`.
 - **Divergent legacy rows MUST NOT be "corrected" (Phase 95b, D-01).** Surface them with
   `pnpm --filter @clokr/api exec tsx scripts/audit-workdays-vs-day-hours.ts` — then leave them
   alone. `workDays` is the source of truth for leave consumption (`calculateWorkDays`) and pro-rata

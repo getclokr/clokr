@@ -1360,8 +1360,31 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       shiftMinutes += netto;
     }
 
-    // Issue #1188: the day goal is R; the half-day remainder is added here as well.
-    rosterGoalMinutes = Math.round(shiftMinutes);
+    // Issue #1188: the day goal is R plus the remainder of half-day days. R drops a half-day day
+    // completely (findMissingWorkdays covers it), but the person still works the other half of the
+    // planned shift: keep netto x 0.5, the factor shiftBasedLeaveRelief() applies to a half-day
+    // planned day. A holiday, a Berufsschule date or a full-day row wins, and two half-day rows on
+    // one date (e.g. a leave request and an absence) make a full day.
+    const coveredHalvesByDate = new Map<string, number>(); // a full-day row counts as two halves
+    for (const row of [...approvedLeave, ...absences]) {
+      // Clipped before iterating: a long row (Elternzeit) must not walk beyond the window.
+      const from = row.startDate < effectiveStart ? effectiveStart : row.startDate;
+      const to = row.endDate > effectiveEnd ? effectiveEnd : row.endDate;
+      if (from > to) continue;
+      iterateDaysInTz(from, to, tz, (_dow, dateStr) => {
+        coveredHalvesByDate.set(
+          dateStr,
+          (coveredHalvesByDate.get(dateStr) ?? 0) + (row.halfDay ? 1 : 2),
+        );
+      });
+    }
+    let halfDayRemainder = 0;
+    for (const [shDs, netto] of plannedNettoByDate) {
+      if (shDs > effectiveEndStr || coveredHalvesByDate.get(shDs) !== 1) continue;
+      if (holidayDateStrings.has(shDs) || bsPriority.dates.has(shDs)) continue;
+      halfDayRemainder += netto / 2;
+    }
+    rosterGoalMinutes = Math.round(shiftMinutes + halfDayRemainder);
 
     // C_net = contract Ø-Methode Soll (via calcExpectedMinutesTz) minus leave/absence credits
     // (Ausfallprinzip). VOCATIONAL_SCHOOL + source=PATTERN excluded from credit loop — handled
