@@ -123,10 +123,32 @@ FULL calendar month)` (Ø-Methode; a half day reduces by half; one `Math.round()
   the sick no-shift value give way to vacation credits, planned sick netto, Absence rows and the
   Berufsschule share. Live SHIFT_BASED callers pass the month's holidays and their roster proration
   skips holiday shifts like R; the roster Planungs-Soll takes the holiday relief in
-  `contractSollMinutesByEmp` only, never in the leave column. 24./31.12. are no holidays here;
-  Issue #1191 (same release) handles the company rules. Closed months keep their figures;
+  `contractSollMinutesByEmp` only, never in the leave column. 24./31.12. are no statutory holidays; see
+  the company-rule bullet (Issue #1191) below. Closed months keep their figures;
   `scripts/audit-1187-shift-lost-time.ts` lists them read-only (from `shiftLostTime`, a diagnostic no
   production writer reads), corrections only via #599.
+- **Company rule 24./31.12. (Issue #1191).** `TenantConfig.christmasEveRule` / `newYearsEveRule` take
+  a company day off the Soll (§ 615 Satz 1 und 3 BGB, no statutory holiday). Decided in one Unterbau
+  module, `contexts/platform/company-days.ts`: `companyDaysInRange()` is the decider and
+  `companyDaysForSoll()` the ONE merge with the holiday set (a statutory or manual holiday at the
+  work location wins; an empty `holidayRulesValidFromYear` means 2026, owner decision 22.12.2026;
+  `holidaysAtWorkLocation()` never yields these days). The core takes the raw rules as
+  `companyDayRules` and EVERY production call of `closeEmployeeMonth` passes them (gate
+  `company-day-callers-1191.test.ts`). `FULL_DAY_OFF` is exactly a holiday of the person's schedule
+  type. `HALF_DAY` takes half: FIXED_SCHEDULE, FLEXTIME and MONTHLY_HOURS through
+  `companyHalfDayReliefMinutes()` (core and roster), SHIFT_BASED half the usual-day value of the
+  #1187 ranking with the planned shift of that day ignored, under the week cap; the date stays a
+  workday (a missing entry is still a gap). A leave or absence row on that date - full-day or
+  half-day - relieves only the REMAINING half `v - round(v / 2)` (`halfReliefDates`); a SHIFT_BASED
+  sick day without a shift there is one candidate split between company and row, a row with a
+  planned shift keeps its netto. A Berufsschultag keeps its priority (#1080). Every reader
+  agrees: close paths, live saldo, open-month chain, reports, MONTHLY_HOURS month Soll, gap checks,
+  both gap reminders and the roster Planungs-Soll (which also takes holidays off FIXED_SCHEDULE and
+  MONTHLY_HOURS days of a mixed-contract week, display only). Closed months keep their figures;
+  `scripts/audit-1191-company-day-soll.ts` lists them and the differing leave prices read-only,
+  corrections only via #599. Known gaps: the SHIFT_BASED Überstundenausgleich booking ignores
+  holidays and company days (#1195); a week spanning two months over-counts SHIFT_BASED contract
+  days in the week progress (#1196).
 - **Divergent legacy rows MUST NOT be "corrected" (Phase 95b, D-01).** Surface them with
   `pnpm --filter @clokr/api exec tsx scripts/audit-workdays-vs-day-hours.ts` — then leave them
   alone. `workDays` is the source of truth for leave consumption (`calculateWorkDays`) and pro-rata

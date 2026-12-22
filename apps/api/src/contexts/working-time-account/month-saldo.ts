@@ -36,6 +36,7 @@ import {
   todayInTz,
 } from "./timezone";
 import { periodStartWindow, monthlySnapshotOrder, isPeriodStartInMonth } from "./snapshot-period";
+import { companyDayRulesOf, companyDaysForSoll } from "../platform"; // Issue #1191
 import {
   openMonthCarryInMinutes,
   openMonthCarryInMinutesForMany,
@@ -760,6 +761,7 @@ export async function computeMonthSaldo(
       unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
     })),
     holidayDateStrings,
+    companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
     accountCorrections: closeCorrections, // Issue #599
     tenantConfig: tenantCfg,
     employeeSlots,
@@ -787,6 +789,7 @@ export async function computeMonthSaldo(
       absences: closeAbsences,
       holidayDateStrings,
       defaultWorkDays: tenantCfg?.defaultWorkDays,
+      companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
     }) ?? undefined;
 
   // ── Per-day cumulative series ─────────────────────────────────────────────
@@ -840,6 +843,13 @@ export async function computeMonthSaldo(
   // day's relief over the whole month ("planned or not") and bounds R, gap detection and the
   // roster proration to the day itself.
   const monthShifts = closeShifts.filter((s) => s.date >= monthFirstDay && s.date <= monthLastDay);
+  // Issue #1191: the holidays of the roster proration, with the FULL_DAY_OFF company dates.
+  const rosterHolidays = companyDaysForSoll(
+    holidayDateStrings,
+    companyDayRulesOf(tenantConfig),
+    dateStrInTz(monthFirstDay, tz),
+    dateStrInTz(monthLastDay, tz),
+  ).holidays;
 
   for (const dayStr of dayStrings) {
     const dayEnd = new Date(dayStr + "T00:00:00Z");
@@ -872,10 +882,10 @@ export async function computeMonthSaldo(
         for (const lr of closeApprovedLeave) addRange(lr.startDate, lr.endDate);
         for (const ab of closeAbsences) addRange(ab.startDate, ab.endDate);
         // Issue #1187: a planned shift on a holiday is neither roster progress nor period
-        // roster, exactly like the core's R.
+        // roster, exactly like the core's R. Issue #1191: a FULL_DAY_OFF company date is one.
         const fromStr = dateStrInTz(fromD, tz);
         const toStr = dateStrInTz(toD, tz);
-        for (const day of holidayDateStrings) {
+        for (const day of rosterHolidays) {
           if (day >= fromStr && day <= toStr) set.add(day);
         }
         return set;

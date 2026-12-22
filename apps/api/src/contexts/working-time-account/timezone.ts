@@ -769,6 +769,12 @@ export function getDayHoursFromSchedule(schedule: Record<string, unknown>, dow: 
  * @param opts.defaultWorkDays `TenantConfig.defaultWorkDays` (Issue #433, D-05) —
  *   read ONLY by the MONTHLY_HOURS branch, the middle tier of its workday-set
  *   chain (`workDays` → `defaultWorkDays` → Mo-Fr). Every other type ignores it.
+ * @param opts.halfReliefDates tenant-TZ "YYYY-MM-DD" days whose first half the company rule
+ *   24./31.12. already relieved (Issue #1191, `HALF_DAY`). A full-day AND a half-day row credit only
+ *   the REMAINING half of each such day in the range ({@link remainingHalfMinutes}), so company half
+ *   plus row half are exactly the full day and a day reduces the Soll once. Absent or empty: the
+ *   result is unchanged. A SHIFT_BASED week is capped at its contract days, so a range that already
+ *   hits that cap never credits more with the option than without it.
  * @returns integer minutes (Soll-reduction)
  */
 export function calcLeaveAbsenceMinutesTz(
@@ -780,9 +786,17 @@ export function calcLeaveAbsenceMinutesTz(
     halfDay?: boolean;
     excludeHolidays?: Set<string>;
     defaultWorkDays?: readonly number[] | null;
+    halfReliefDates?: ReadonlySet<string>;
   },
 ): number {
   const type = String(schedule.type ?? "");
+
+  if (opts?.halfReliefDates?.size) {
+    const { halfDay, ...fullDay } = opts;
+    return halfDay
+      ? halfRowWithHalfReliefDates(schedule, from, to, tz, fullDay)
+      : creditWithHalfReliefDates(schedule, from, to, tz, fullDay);
+  }
 
   let raw: number;
   if (type === "SHIFT_BASED" || type === "FLEXTIME") {
@@ -823,4 +837,112 @@ export function calcLeaveAbsenceMinutesTz(
 
   if (opts?.halfDay) return Math.round(raw / 2);
   return raw;
+}
+
+/**
+ * Issue #1191 - what is left of a day on a `HALF_DAY` company date after the company half
+ * (`Math.round(dayValue / 2)`). The ONE rounding rule for every row on such a date: company half
+ * plus this value are exactly the day (375 = 188 + 187).
+ */
+export function remainingHalfMinutes(dayValue: number): number {
+  return dayValue - Math.round(dayValue / 2);
+}
+
+/**
+ * Internal (Issue #1191): a half-day row with `HALF_DAY` company dates - on such a date the row's
+ * half is the remaining half (never a second `Math.round(dayValue / 2)`); every other date keeps the
+ * half-day rule. A half-day row covers one date in practice.
+ */
+function halfRowWithHalfReliefDates(
+  schedule: Record<string, unknown>,
+  from: Date,
+  to: Date,
+  tz: string,
+  opts: {
+    excludeHolidays?: Set<string>;
+    defaultWorkDays?: readonly number[] | null;
+    halfReliefDates?: ReadonlySet<string>;
+  },
+): number {
+  const { halfReliefDates, ...base } = opts;
+  const excluded = base.excludeHolidays ?? new Set<string>();
+  const inRange: string[] = [];
+  iterateDaysInTz(from, to, tz, (_dow, dateStr) => {
+    if (halfReliefDates?.has(dateStr) && !excluded.has(dateStr)) inRange.push(dateStr);
+  });
+  if (inRange.length === 0) {
+    return calcLeaveAbsenceMinutesTz(schedule, from, to, tz, { ...base, halfDay: true });
+  }
+  let total = calcLeaveAbsenceMinutesTz(schedule, from, to, tz, {
+    ...base,
+    halfDay: true,
+    excludeHolidays: new Set([...excluded, ...inRange]),
+  });
+  for (const dateStr of inRange) {
+    const day = new Date(dateStr + "T00:00:00Z");
+    total += remainingHalfMinutes(calcLeaveAbsenceMinutesTz(schedule, day, day, tz, base));
+  }
+  return total;
+}
+
+/**
+ * Internal (Issue #1191): a full-day credit over a range with `HALF_DAY` company dates - those dates
+ * excluded from the range, then their remaining half added one by one. SHIFT_BASED is counted per ISO
+ * week-part, because there a week is capped at its contract days: excluding a date need not lower the
+ * count, so the remaining half must never push a week-part above its value without the option.
+ */
+function creditWithHalfReliefDates(
+  schedule: Record<string, unknown>,
+  from: Date,
+  to: Date,
+  tz: string,
+  opts: {
+    excludeHolidays?: Set<string>;
+    defaultWorkDays?: readonly number[] | null;
+    halfReliefDates?: ReadonlySet<string>;
+  },
+): number {
+  const { halfReliefDates, ...base } = opts;
+  const excluded = base.excludeHolidays ?? new Set<string>();
+  // The days of the range grouped by the Monday of their ISO week, and the half dates among them.
+  const daysByWeek = new Map<string, string[]>();
+  const inRange: string[] = [];
+  const weeksWithHalfDate = new Set<string>();
+  iterateDaysInTz(from, to, tz, (dow, dateStr) => {
+    const monday = new Date(Date.parse(dateStr + "T00:00:00Z") - ((dow + 6) % 7) * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    daysByWeek.set(monday, [...(daysByWeek.get(monday) ?? []), dateStr]);
+    if (!halfReliefDates?.has(dateStr) || excluded.has(dateStr)) return;
+    inRange.push(dateStr);
+    weeksWithHalfDate.add(monday);
+  });
+  const full = calcLeaveAbsenceMinutesTz(schedule, from, to, tz, base);
+  if (inRange.length === 0) return full;
+
+  const remainingHalf = (dateStr: string): number => {
+    const day = new Date(dateStr + "T00:00:00Z");
+    return remainingHalfMinutes(calcLeaveAbsenceMinutesTz(schedule, day, day, tz, base));
+  };
+  const withoutHalves = { ...base, excludeHolidays: new Set([...excluded, ...inRange]) };
+
+  if (String(schedule.type ?? "") !== "SHIFT_BASED") {
+    let total = calcLeaveAbsenceMinutesTz(schedule, from, to, tz, withoutHalves);
+    for (const dateStr of inRange) total += remainingHalf(dateStr);
+    return total;
+  }
+
+  let relievedByCompany = 0;
+  for (const monday of weeksWithHalfDate) {
+    const partDays = daysByWeek.get(monday)!;
+    const first = new Date(partDays[0]! + "T00:00:00Z");
+    const last = new Date(partDays[partDays.length - 1]! + "T00:00:00Z");
+    const whole = calcLeaveAbsenceMinutesTz(schedule, first, last, tz, base);
+    let withHalves = calcLeaveAbsenceMinutesTz(schedule, first, last, tz, withoutHalves);
+    for (const dateStr of inRange) {
+      if (partDays.includes(dateStr)) withHalves += remainingHalf(dateStr);
+    }
+    relievedByCompany += Math.max(0, whole - withHalves);
+  }
+  return full - relievedByCompany;
 }

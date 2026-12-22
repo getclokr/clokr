@@ -36,6 +36,7 @@ import {
 } from "../src/contexts/working-time-account/timezone";
 import { getEffectiveSchedule } from "../src/contexts/time-tracking/api/time-entries";
 import { getHolidays, STATE_MAP } from "../src/contexts/platform/holidays";
+import { companyDayRulesOf } from "../src/contexts/platform/company-days"; // Issue #1191
 import { periodStartWindow } from "../src/contexts/working-time-account/snapshot-period";
 import {
   closeEmployeeMonth,
@@ -470,6 +471,7 @@ export async function main(app: FastifyInstance, opts: BackfillOptions): Promise
                 source: ab.source,
               })),
               holidayDateStrings: holidaySet,
+              companyDayRules: companyDayRulesOf(tenant.config), // Issue #1191
               tenantConfig: tenant.config
                 ? {
                     defaultBreakOver6h: tenant.config.defaultBreakOver6h,
@@ -569,6 +571,7 @@ export async function main(app: FastifyInstance, opts: BackfillOptions): Promise
                   source: ab.source,
                 })),
                 holidayDateStrings: holidaySet,
+                companyDayRules: companyDayRulesOf(tenant.config), // Issue #1191
                 tenantConfig: tenant.config
                   ? {
                       defaultBreakOver6h: tenant.config.defaultBreakOver6h,

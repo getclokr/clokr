@@ -5,6 +5,7 @@ import { requireAuth } from "../../../middleware/auth";
 import { requirePermission } from "../request-permissions";
 import { findDefaultSalon, findSalon, isMultiSalonTenant, listSalons } from "../facade/salons";
 import { holidaysForSalon } from "../facade/holiday-resolution";
+import { companyDayRulesOf, companyDaysInRange, type CompanyDayKind } from "../company-days";
 // eslint-disable-next-line no-restricted-imports -- E-1: creating a holiday loops over every employee and calls the saldo recalculation directly. Disappears in Block 2 (#102-#104), where a holiday-created event replaces the direct call. ADR 0001 Eintrag H.
 import { recalculateSnapshots } from "../../working-time-account/recalculate-snapshots";
 
@@ -31,6 +32,12 @@ interface HolidayResponseEntry {
   year: number;
   isManual: boolean;
 }
+
+/** Display names of the company days, by "MM-DD". */
+const COMPANY_DAY_NAMES: Record<string, Record<CompanyDayKind, string>> = {
+  "12-24": { FULL_DAY_OFF: "Heiligabend (frei)", HALF_DAY: "Heiligabend (halber Tag)" },
+  "12-31": { FULL_DAY_OFF: "Silvester (frei)", HALF_DAY: "Silvester (halber Tag)" },
+};
 
 type HolidaySalonResolution =
   | { ok: true; salon: Salon }
@@ -122,36 +129,21 @@ async function computeHolidaysForSalon(
     (entry.isManual ? manual : computed).push(entry);
   }
 
-  // Heiligabend/Silvester company rules — mandantenweit, unverändert durch diese Migration.
+  // Heiligabend/Silvester company rules — mandantenweit, decided only by `company-days.ts` (Issue
+  // #1191), so this display and the Soll cannot drift apart.
   const config = await app.prisma.tenantConfig.findUnique({ where: { tenantId } });
-  const companyHolidays: HolidayResponseEntry[] = [];
-  const validFromYear = config?.holidayRulesValidFromYear ?? new Date().getFullYear();
-  const christmasRule = y >= validFromYear ? (config?.christmasEveRule ?? "NORMAL") : "NORMAL";
-  const newYearsRule = y >= validFromYear ? (config?.newYearsEveRule ?? "NORMAL") : "NORMAL";
-  if (christmasRule !== "NORMAL") {
-    companyHolidays.push({
-      id: `company-${y}-12-24`,
-      tenantId,
-      salonId: salon.id,
-      date: `${y}-12-24`,
-      name: christmasRule === "FULL_DAY_OFF" ? "Heiligabend (frei)" : "Heiligabend (halber Tag)",
-      federalState: salon.federalState,
-      year: y,
-      isManual: false,
-    });
-  }
-  if (newYearsRule !== "NORMAL") {
-    companyHolidays.push({
-      id: `company-${y}-12-31`,
-      tenantId,
-      salonId: salon.id,
-      date: `${y}-12-31`,
-      name: newYearsRule === "FULL_DAY_OFF" ? "Silvester (frei)" : "Silvester (halber Tag)",
-      federalState: salon.federalState,
-      year: y,
-      isManual: false,
-    });
-  }
+  const companyHolidays: HolidayResponseEntry[] = [
+    ...companyDaysInRange(companyDayRulesOf(config), `${y}-01-01`, `${y}-12-31`),
+  ].map(([date, kind]) => ({
+    id: `company-${date}`,
+    tenantId,
+    salonId: salon.id,
+    date,
+    name: COMPANY_DAY_NAMES[date.slice(5)]![kind],
+    federalState: salon.federalState,
+    year: y,
+    isManual: false,
+  }));
 
   // Merge precedence: manuell > Firmenregel > berechnet — same rule as before this rewrite,
   // now applied over the salon-resolved sets instead of the tenant-wide ones.

@@ -109,6 +109,7 @@ function relief(
     // Issue #1189: the month core passes its netto map as the reference weeks too.
     referenceNettoByDate: opts.referencesFromShifts ? planned : new Map(),
     holidayDateStrings: new Set(),
+    halfCompanyDateStrings: new Set(),
     absences: [],
     bsPriority: bsDayPriority(new Set(opts.bs ?? []), TZ),
     claimed,

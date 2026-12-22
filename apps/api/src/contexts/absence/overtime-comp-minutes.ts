@@ -11,6 +11,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import type { Prisma } from "@clokr/db";
+import { companyDayRulesOf, companyDaysForSoll } from "../platform"; // Issue #1191
 import { contractWorkDaysPerWeekFrom, usualWorkDaysFrom } from "./leave-days";
 import { shiftBasedLeaveMinutesForRequest } from "./vacation-calc";
 import { vocationalSchoolDateSet } from "./bs-leave-days";
@@ -38,6 +39,10 @@ type DbClient = FastifyInstance["prisma"] | Prisma.TransactionClient;
  * Holidays AND Berufsschultage are excluded exactly like the saldo's own `excludeHolidays` set
  * (#448 D-03) — an Azubi's Ausgleichstag on a school day costs nothing, mirroring the saldo,
  * which never withdraws for that day either.
+ *
+ * Issue #1191 (D-06): the company rule 24./31.12. follows the saldo credit the same way - a
+ * `FULL_DAY_OFF` date costs nothing, a `HALF_DAY` date the remaining half. The SHIFT_BASED branch
+ * reads no holiday set and therefore no company day either (follow-up #1195).
  */
 export async function scheduledLeaveMinutes(
   db: DbClient,
@@ -95,17 +100,26 @@ export async function scheduledLeaveMinutes(
       sundayHours: cfg?.defaultSundayHours ?? 0,
     } as const);
 
+  // Issue #1191: a company day off joins the holidays, a half one is passed on as such.
+  const company = companyDaysForSoll(
+    holidays,
+    companyDayRulesOf(cfg),
+    start.toISOString().slice(0, 10),
+    end.toISOString().slice(0, 10),
+  );
+
   // Issue #468 (D-01, mirrors #448 D-03): a Berufsschultag is excluded exactly like a holiday —
   // the saldo never withdraws Soll for either inside a leave range, so the booking must not
   // either.
   const excluded = new Set<string>([
-    ...holidays,
+    ...company.holidays,
     ...(await vocationalSchoolDateSet(db, employeeId, tenantId, start, end)), // Issue #468 (D-01)
   ]);
 
   return calcLeaveAbsenceMinutesTz(schedule, start, end, tz, {
     halfDay,
     excludeHolidays: excluded,
+    halfReliefDates: company.halfDates, // Issue #1191; a date in `excluded` is skipped
     // Phase 433 (D-05) — the MONTHLY_HOURS workday tier, same as the saldo: a WorkSchedule
     // with no explicit workDays falls through to the tenant's defaultWorkDays before Mo-Fr.
     // Every other schedule type ignores this opt.

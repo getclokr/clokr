@@ -41,9 +41,12 @@ import {
   holidaysAtWorkLocation, // Phase 71b (issue #71, D-07) — legal holidays by work location, week view only
   reportPopulationWhere, // Issue #589 (D-589-01) — the #613 population rule: employed in the displayed week, never anonymised
   homeSalonsForDays, // Issue #589 (D-589-04) — the Stammsalon per day, for contract presence under a salon filter
+  companyDayRulesOf, // Issue #1191
+  companyDaysForSoll,
 } from "../../platform";
 import {
   bsDayPriority,
+  companyHalfDayReliefMinutes, // Issue #1191
   isMonthClosed, // Phase 100B Plan 07 — W1
   getVocationalSchoolMinutesForDate,
   getTenantTimezone,
@@ -1677,6 +1680,10 @@ export async function shiftRoutes(app: FastifyInstance) {
           // v1.7.3: needed for Soll-Korrelation break deduction
           defaultBreakOver6h: true,
           defaultBreakOver9h: true,
+          // Issue #1191: the company rules for 24./31.12. of the Planungs-Soll.
+          christmasEveRule: true,
+          newYearsEveRule: true,
+          holidayRulesValidFromYear: true,
           // Issue #589 (D-589-04): the tenant default of the ONE workday chain (`workDaysSetFrom`).
           defaultWorkDays: true,
         },
@@ -1822,6 +1829,23 @@ export async function shiftRoutes(app: FastifyInstance) {
       // credit loops (WR-02) and contractSollMinutesByEmp loop below.
       function getEmpHolidaySet(employeeId: string): Set<string> {
         return new Set(weekHolidaysByEmployee.get(employeeId)?.keys() ?? []);
+      }
+
+      // Issue #1191: the same days as the Soll sees them - the holidays plus the FULL_DAY_OFF
+      // company dates, and the HALF_DAY company dates apart. Coverage keeps the statutory set above.
+      const sollDaysByEmp = new Map<string, ReturnType<typeof companyDaysForSoll>>();
+      function getEmpSollDays(employeeId: string) {
+        let days = sollDaysByEmp.get(employeeId);
+        if (!days) {
+          days = companyDaysForSoll(
+            getEmpHolidaySet(employeeId),
+            companyDayRulesOf(tenantConfig),
+            weekDays[0]!,
+            weekDays[6]!,
+          );
+          sollDaysByEmp.set(employeeId, days);
+        }
+        return days;
       }
 
       // ── Issue #589 (D-589-04..D-589-07) — contract presence, closed days, coverage ──────────────
@@ -2007,7 +2031,7 @@ export async function shiftRoutes(app: FastifyInstance) {
         if (!s) {
           // Issue #1187: a SHIFT_BASED day is not seeded - the saldo core's relief claims the
           // holidays that relieve it (a holiday on a non-usual day without a shift claims nothing).
-          const holidays = getEmpHolidaySet(employeeId);
+          const holidays = new Set(getEmpSollDays(employeeId).holidays);
           const perDay = schedulesByDay.get(employeeId);
           weekDays.forEach((iso, i) => {
             if (perDay?.[i]?.type === "SHIFT_BASED") holidays.delete(iso);
@@ -2052,6 +2076,7 @@ export async function shiftRoutes(app: FastifyInstance) {
           total += calcLeaveAbsenceMinutesTz(daySched, start, end, tenantTz, {
             halfDay,
             excludeHolidays: sollExclusion(employeeId),
+            halfReliefDates: halfReliefFor(employeeId),
           });
           claimWeekDays(employeeId, start, start);
         });
@@ -2074,7 +2099,10 @@ export async function shiftRoutes(app: FastifyInstance) {
         weekDays,
         schedulesByDay,
         leave: leaveForSoll,
-        holidaysByEmp: new Map(employees.map((emp) => [emp.id, getEmpHolidaySet(emp.id)])),
+        holidaysByEmp: new Map(employees.map((emp) => [emp.id, getEmpSollDays(emp.id).holidays])),
+        halfCompanyDaysByEmp: new Map(
+          employees.map((emp) => [emp.id, getEmpSollDays(emp.id).halfDates]),
+        ),
         absencesByEmp,
         bsDaysByEmp,
         tz: tenantTz,
@@ -2083,6 +2111,18 @@ export async function shiftRoutes(app: FastifyInstance) {
       });
       for (const [id, minutes] of shiftBasedRelief.leaveMinutesByEmp)
         leaveMinutesByEmp[id] = minutes;
+
+      // Issue #1191: the HALF_DAY dates whose first half the company rule already relieved - on
+      // SHIFT_BASED days exactly the core's set, on a day of another contract every half date.
+      function halfReliefFor(employeeId: string): Set<string> {
+        const relieved = new Set(shiftBasedRelief.halfReliefDatesByEmp.get(employeeId) ?? []);
+        const { halfDates } = getEmpSollDays(employeeId);
+        weekDays.forEach((iso, i) => {
+          const daySched = schedulesByDay.get(employeeId)?.[i];
+          if (daySched && daySched.type !== "SHIFT_BASED" && halfDates.has(iso)) relieved.add(iso);
+        });
+        return relieved;
+      }
 
       for (const lr of sortForSollDedup(leaveForSoll)) {
         const sched = scheduleByEmp.get(lr.employeeId);
@@ -2102,6 +2142,7 @@ export async function shiftRoutes(app: FastifyInstance) {
           : calcLeaveAbsenceMinutesTz(sched, clip.start, clip.end, tenantTz, {
               halfDay: Boolean(lr.halfDay),
               excludeHolidays: sollExclusion(lr.employeeId),
+              halfReliefDates: halfReliefFor(lr.employeeId),
             });
         if (!hasMixedContracts(lr.employeeId)) claimWeekDays(lr.employeeId, clip.start, clip.end);
         if (minutes <= 0) continue;
@@ -2123,6 +2164,7 @@ export async function shiftRoutes(app: FastifyInstance) {
           : calcLeaveAbsenceMinutesTz(sched, clip.start, clip.end, tenantTz, {
               halfDay: Boolean(ab.halfDay),
               excludeHolidays: sollExclusion(ab.employeeId),
+              halfReliefDates: halfReliefFor(ab.employeeId),
             });
         if (!hasMixedContracts(ab.employeeId)) claimWeekDays(ab.employeeId, clip.start, clip.end);
         if (minutes <= 0) continue;
@@ -2135,6 +2177,8 @@ export async function shiftRoutes(app: FastifyInstance) {
       // Formula: max(0, calcExpectedMinutesTz − leaveMin − absenceMin − holidayMin). Issue #1187: a
       // SHIFT_BASED day's contract Soll is not holiday-reduced; the saldo core's holiday relief (the
       // lost time) is subtracted instead. Days of another contract keep excluding holidays.
+      // Issue #1191: a FULL_DAY_OFF company date counts as a holiday here; the company half of a
+      // HALF_DAY date is part of holidayMin (SHIFT_BASED days) or of baseSoll (other contracts).
       // D-01 (Phase 76.32): vocSchoolMin is NOT added here — BS is already on the Ist/assignedH
       // side (bsH in +page.svelte). Adding it here caused BS to count twice (Soll inflation).
       // This is the value the frontend MUST render as the Soll — it MUST NOT re-derive
@@ -2151,7 +2195,7 @@ export async function shiftRoutes(app: FastifyInstance) {
         const wh = Number(sched.weeklyHours ?? 0);
         if (wh <= 0) continue;
         // D-08: per-employee public-holiday set (federal-state-aware) via shared helper.
-        const empHolidaySet = getEmpHolidaySet(emp.id);
+        const { holidays: empHolidaySet, halfDates } = getEmpSollDays(emp.id);
         const noHolidays = new Set<string>(); // SHIFT_BASED days, see the formula above
         // CR-01 fix: use sundayForSoll (timezone-correct local Sunday 23:59:59)
         // instead of raw UTC sunday to prevent iterateDaysInTz from counting 8
@@ -2163,8 +2207,22 @@ export async function shiftRoutes(app: FastifyInstance) {
               const daySched = schedulesByDay.get(emp.id)?.[i];
               if (!daySched) return sum;
               const { start, end } = dayRangeUtc(iso, tenantTz);
-              const excluded = daySched.type === "SHIFT_BASED" ? noHolidays : empHolidaySet;
-              return sum + calcExpectedMinutesTz(daySched, start, end, tenantTz, excluded);
+              if (daySched.type === "SHIFT_BASED") {
+                return sum + calcExpectedMinutesTz(daySched, start, end, tenantTz, noHolidays);
+              }
+              // A holiday (or FULL_DAY_OFF date) on a day of another contract owes nothing, like the
+              // core. Skipped here because calcExpectedMinutesTz ignores the excluded set for
+              // FIXED_SCHEDULE and MONTHLY_HOURS.
+              if (empHolidaySet.has(iso)) return sum;
+              // Issue #1191: the company half of a HALF_DAY date, like the core - whether or not a
+              // row covers the day (the rows relieve only the rest).
+              const companyHalf = halfDates.has(iso)
+                ? (companyHalfDayReliefMinutes(daySched, iso, tenantTz, {
+                    bsDates: bsDaysByEmp.get(emp.id) ?? new Set<string>(),
+                    defaultWorkDays: tenantConfig?.defaultWorkDays,
+                  }) ?? 0)
+                : 0;
+              return sum + calcExpectedMinutesTz(daySched, start, end, tenantTz) - companyHalf;
             }, 0)
           : calcExpectedMinutesTz(sched, monday, sundayForSoll, tenantTz);
         const leaveMin = leaveMinutesByEmp[emp.id] ?? 0;

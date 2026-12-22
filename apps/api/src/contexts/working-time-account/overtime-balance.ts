@@ -30,7 +30,7 @@ import {
   loadBsSlotOverrides,
   loadBsSlotOverridesForMany,
 } from "../absence";
-import { holidaysAtWorkLocation } from "../platform";
+import { companyDayRulesOf, companyDaysForSoll, holidaysAtWorkLocation } from "../platform";
 import { getShiftsInRange } from "../scheduling";
 import { getCarryOverBase } from "./carry-over-base";
 import { getConfirmedCarryOver, type ConfirmedCarryOver } from "./confirmed-saldo";
@@ -575,6 +575,7 @@ async function computeAccountChain(
         unterrichtsMinutes: ab.unterrichtsMinutes ?? undefined,
       })),
       holidayDateStrings: monthHolidaySet,
+      companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
       accountCorrections: allAccountCorrections, // Issue #599
       tenantConfig: tenantConfig
         ? {
@@ -724,6 +725,13 @@ async function computeAccountChain(
         }
         return total;
       };
+      // Issue #1191: the holidays of the roster proration, with the FULL_DAY_OFF company dates.
+      const rosterHolidays = companyDaysForSoll(
+        holidayDateStrSet,
+        companyDayRulesOf(tenantConfig),
+        dateStrInTz(curMonthFirstDay, tz),
+        dateStrInTz(curMonthLastDay, tz),
+      ).holidays;
       const buildCovered = (windowStart: Date, windowEnd: Date): Set<string> => {
         const set = new Set<string>();
         const add = (rangeStartD: Date, rangeEndD: Date) => {
@@ -740,10 +748,10 @@ async function computeAccountChain(
         for (const lr of curLeave) add(lr.startDate, lr.endDate);
         for (const ab of curAbsences) add(ab.startDate, ab.endDate);
         // Issue #1187: a planned shift on a holiday is neither roster progress nor period
-        // roster, exactly like the core's R.
+        // roster, exactly like the core's R. Issue #1191: a FULL_DAY_OFF company date is one.
         const fromStr = dateStrInTz(windowStart, tz);
         const toStr = dateStrInTz(windowEnd, tz);
-        for (const day of holidayDateStrSet) {
+        for (const day of rosterHolidays) {
           if (day >= fromStr && day <= toStr) set.add(day);
         }
         return set;
@@ -852,6 +860,7 @@ async function computeAccountChain(
         unterrichtsMinutes: ab.unterrichtsMinutes ?? undefined,
       })),
       holidayDateStrings: partialHolidayExclude,
+      companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
       accountCorrections: allAccountCorrections, // Issue #599
       tenantConfig: tenantConfig
         ? {

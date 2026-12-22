@@ -30,6 +30,7 @@ import {
   resolveAccessReach, // Phase 91b Plan 05 (#91), D-10/D-14
   isStammsalonScopeMatch, // Phase 91b Plan 05 (#91), D-10/D-14
   resolveStammsalonScopedEmployeeIds, // Phase 91b Plan 05 (#91), D-10
+  companyDayRulesOf, // Issue #1191
 } from "../../platform";
 import { dayDetailVisibility } from "./day-detail-visibility"; // Issue #86 (D-02) — the one day-list decision
 import { fetchCloseMonthData } from "../close-month-data"; // PERF-V1814-01
@@ -751,7 +752,7 @@ export async function overtimeRoutes(app: FastifyInstance) {
       // PERF-V1814-01: bulk-fetch all per-employee data (4 queries + 1 batched holiday
       // resolution by work location, Phase 71b issue #71 — replaces N+1)
       const employeeIds = employees.map((e) => e.id);
-      const { snapshotsByEmp, entriesByEmp, leaveByEmp, absencesByEmp, holidaysByEmp } =
+      const { snapshotsByEmp, entriesByEmp, leaveByEmp, absencesByEmp, gapHolidayDatesByEmp } =
         await fetchCloseMonthData(app.prisma, tenantId, employeeIds, monthStart, monthEnd, tz);
 
       // Phase 104 (R4 / D-21): the Karenz detector reuses leaveByEmp (Q3, fetchCloseMonthData)
@@ -904,7 +905,7 @@ export async function overtimeRoutes(app: FastifyInstance) {
                 endDate: ab.endDate,
                 halfDay: ab.halfDay,
               })),
-              holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set(),
+              holidayDateStrings: gapHolidayDatesByEmp.get(emp.id) ?? new Set(),
               rosterDates: statusRosterDates,
             }).gaps.map((g) => g.date)
           : [];
@@ -1069,7 +1070,7 @@ export async function overtimeRoutes(app: FastifyInstance) {
       // PERF-V1814-01: bulk-fetch full-year data (4 queries + 1 batched work-location
       // holiday resolution, Phase 71b issue #71)
       const yearEmployeeIds = employees.map((e) => e.id);
-      const { snapshotsByEmp, entriesByEmp, leaveByEmp, absencesByEmp, holidaysByEmp } =
+      const { snapshotsByEmp, entriesByEmp, leaveByEmp, absencesByEmp, gapHolidayDatesByEmp } =
         await fetchCloseMonthData(app.prisma, tenantId, yearEmployeeIds, yearStart, yearEnd, tz);
 
       // Build month statuses
@@ -1192,10 +1193,10 @@ export async function overtimeRoutes(app: FastifyInstance) {
         const ysMonthLastStr = dateStrInTz(ysMonthLastDay, tz);
 
         for (const emp of unclosedEmployees) {
-          // Phase 71b (issue #71): the full-year, per-employee work-location holiday set
-          // (holidaysByEmp), filtered to this month — same window as before.
+          // Phase 71b (issue #71): the full-year, per-employee work-location holiday set, with the
+          // FULL_DAY_OFF company dates (#1191, gapHolidayDatesByEmp), filtered to this month.
           const ysMonthHolidayDateStrings = new Set<string>(
-            [...(holidaysByEmp.get(emp.id) ?? new Set<string>())].filter(
+            [...(gapHolidayDatesByEmp.get(emp.id) ?? new Set<string>())].filter(
               (d) => d >= ysMonthFirstStr && d <= ysMonthLastStr,
             ),
           );
@@ -1676,6 +1677,7 @@ export async function overtimeRoutes(app: FastifyInstance) {
           unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
         })),
         holidayDateStrings,
+        companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
         // Issue #599 — booked corrections of closed months, an account movement of this month.
         accountCorrections: await getBookedMonthCorrections(
           app.prisma,

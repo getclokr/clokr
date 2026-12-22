@@ -8,6 +8,7 @@ import {
   resolveScopedHolderIds, // Phase 91b Plan 09 (#91), D-17
   isStammsalonScopeMatch, // Phase 91b Plan 09 (#91), D-10/D-17
   ACTIVE_TENANT_WHERE, // Phase 88 (D-05a) — deactivated tenants are skipped
+  companyDayRulesOf, // Issue #1191
 } from "../../platform";
 import { periodStartWindow } from "../snapshot-period";
 import {
@@ -577,6 +578,7 @@ export const autoCloseMonthPlugin = fp(async (app) => {
                   unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
                 })),
                 holidayDateStrings: closeHolidayDateStrings,
+                companyDayRules: companyDayRulesOf(tenant.config), // Issue #1191
                 // Issue #599 — booked corrections of closed months, an account movement.
                 accountCorrections: await getBookedMonthCorrections(
                   app.prisma,

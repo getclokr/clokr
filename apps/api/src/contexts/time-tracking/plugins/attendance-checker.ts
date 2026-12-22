@@ -758,7 +758,7 @@ export const attendanceCheckerPlugin = fp(async (app) => {
           // state. This plugin already honored manual PublicHoliday rows before this phase
           // (via the same bulk fetch) — only the location rule is new.
           const employeeIds = employees.map((e) => e.id);
-          const { entriesByEmp, leaveByEmp, absencesByEmp, holidaysByEmp } =
+          const { entriesByEmp, leaveByEmp, absencesByEmp, gapHolidayDatesByEmp } =
             await fetchCloseMonthData(app.prisma, tenant.id, employeeIds, monthStart, monthEnd, tz);
 
           const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -814,7 +814,7 @@ export const attendanceCheckerPlugin = fp(async (app) => {
                 endDate: ab.endDate,
                 halfDay: ab.halfDay,
               })),
-              holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set<string>(),
+              holidayDateStrings: gapHolidayDatesByEmp.get(emp.id) ?? new Set<string>(),
               rosterDates,
             });
 
@@ -918,7 +918,7 @@ export const attendanceCheckerPlugin = fp(async (app) => {
           // state. This plugin already honored manual PublicHoliday rows before this phase
           // (via the same bulk fetch) — only the location rule is new.
           const employeeIds = employees.map((e) => e.id);
-          const { entriesByEmp, leaveByEmp, absencesByEmp, holidaysByEmp } =
+          const { entriesByEmp, leaveByEmp, absencesByEmp, gapHolidayDatesByEmp } =
             await fetchCloseMonthData(
               app.prisma,
               tenant.id,
@@ -998,7 +998,7 @@ export const attendanceCheckerPlugin = fp(async (app) => {
                 endDate: ab.endDate,
                 halfDay: ab.halfDay,
               })),
-              holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set<string>(),
+              holidayDateStrings: gapHolidayDatesByEmp.get(emp.id) ?? new Set<string>(),
               rosterDates,
             });
 

@@ -155,18 +155,24 @@ describe("Issue #1187 - SHIFT_BASED week Soll of a holiday week", () => {
     expect(progress!.todaySollMinutes).toBe(0);
   });
 
-  it.each(["HALF_DAY", "FULL_DAY_OFF"] as const)(
-    "24.12. is no holiday under the company rule %s",
-    async (rule) => {
+  // Issue #1191 supersedes #1187 D4: the company rule now reduces the Soll. SHIFT Angabe
+  // [1,2,3,4]: Fri 25.12. is outside the Angabe and relieves 0; Thu 24.12. relieves the average day
+  // 375 (FULL) or Math.round(187.5) = 188 (HALF) off 1500. FIXED: 1920 - 480 / - 240.
+  it.each([
+    ["HALF_DAY", 1312, 1680],
+    ["FULL_DAY_OFF", 1125, 1440],
+  ] as const)(
+    "24.12. reduces the week under the company rule %s (#1191)",
+    async (rule, shiftSoll, fixedSoll) => {
       await app.prisma.tenantConfig.update({
         where: { tenantId: seed.tenant.id },
         data: { christmasEveRule: rule },
       });
-      // Thursday is a usual day, Friday is not: only the 24.12. could relieve anything.
+      // Thursday is a usual day, Friday is not: only the 24.12. can relieve anything.
       const shiftId = await createPerson(`eve-${rule}`, shiftSchedule([1, 2, 3, 4]));
       const fixedId = await createPerson(`fixed-${rule}`, FIXED_40H);
-      expect(await weekSoll(shiftId)).toBe(1500);
-      expect(await weekSoll(fixedId)).toBe(1920);
+      expect(await weekSoll(shiftId)).toBe(shiftSoll);
+      expect(await weekSoll(fixedId)).toBe(fixedSoll);
     },
   );
 });

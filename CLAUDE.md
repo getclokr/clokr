@@ -286,6 +286,8 @@ Trivy/Dependabot process (update direct/transitive/base-image, justify exception
   salon assignment references the salon — else 409 `FEDERAL_STATE_IN_USE`. A move is a new salon.
 - School holidays (`SchoolHolidayPeriod`, Berufsschule `federalStateOverride`) and the
   Christmas-Eve / New-Year's-Eve company rules stay tenant-wide.
+  Since #1191 they are decided only by `apps/api/src/contexts/platform/company-days.ts` and reduce
+  the Soll and the leave price; `holidaysAtWorkLocation()` never yields them.
 - `GET /api/v1/holidays` never requires a salon (D-09, revised 2026-09-25): without `salonId` it
   returns the holidays of ALL active salons of the tenant, each item tagged with its `salonId`;
   with `salonId` only that salon (a foreign or unknown id gets the identical 404, T-100-09).

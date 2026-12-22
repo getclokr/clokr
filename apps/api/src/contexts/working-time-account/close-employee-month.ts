@@ -76,9 +76,15 @@ import {
   getWorkedEntriesInRange, // Phase 71b (issue #71) — T2, feeds the holiday resolver (computeWeekProgress)
   entryDurations, // Phase 79 (Issue #79), D-03/D-05 — presence/working-time kernel
 } from "../time-tracking";
-import { holidaysAtWorkLocation } from "../platform"; // Phase 71b (issue #71) — central resolver (computeWeekProgress)
+import {
+  holidaysAtWorkLocation, // Phase 71b (issue #71) — central resolver (computeWeekProgress)
+  companyDayRulesOf, // Issue #1191
+  companyDaysForSoll, // Issue #1191 — the one precedence merge of holidays and company days
+  type CompanyDayRules,
+} from "../platform";
 import { getShiftsInRange } from "../scheduling"; // Phase 100B Plan 05 — S1 (computeWeekProgress)
 import {
+  remainingHalfMinutes, // Issue #1191 - the rest of a day on a half company date
   calcExpectedMinutesTz,
   calcLeaveAbsenceMinutesTz,
   calcMonthlyHoursHolidayMinutesTz, // Issue #433 (D-03/D-06)
@@ -209,6 +215,15 @@ export type CloseMonthInput = {
     unterrichtsMinutes?: number | null;
   }>;
   holidayDateStrings: Set<string>; // YYYY-MM-DD in tenant TZ
+
+  /**
+   * Issue #1191 - the tenant company rules for 24./31.12., as stored (never a pre-computed date
+   * set): the core merges them over its own window through `companyDaysForSoll()`. A
+   * `FULL_DAY_OFF` day then behaves like a holiday for every schedule type, a `HALF_DAY` day takes
+   * half. Optional in the type only so the pure-core unit fixtures stay as they are; every
+   * production call passes it. Absent or null = no company day.
+   */
+  companyDayRules?: CompanyDayRules | null;
 
   /**
    * Issue #599 — approved corrections of a CLOSED month, booked as an account movement on their
@@ -516,6 +531,29 @@ export function rosterPlannedNettoByDate(
 }
 
 /**
+ * Issue #1191 - what a HALF_DAY company date (24./31.12.) takes off the Soll of a day under a
+ * contract other than SHIFT_BASED: half of what the day is worth, the same kernel as a half-day
+ * leave. `null` on a Berufsschultag: that day is relieved by the Berufsschule alone (#1080).
+ * The one place of the rule - the saldo core and the roster Planungs-Soll both call it.
+ */
+export function companyHalfDayReliefMinutes(
+  schedule: Record<string, unknown>,
+  dateStr: string,
+  tz: string,
+  options: {
+    bsDates: ReadonlySet<string>;
+    defaultWorkDays: readonly number[] | null | undefined;
+  },
+): number | null {
+  if (options.bsDates.has(dateStr)) return null;
+  const date = new Date(dateStr + "T00:00:00Z");
+  return calcLeaveAbsenceMinutesTz(schedule, date, date, tz, {
+    halfDay: true,
+    defaultWorkDays: options.defaultWorkDays,
+  });
+}
+
+/**
  * Issue #433 (D-11) — the full calendar month's net Soll of a MONTHLY_HOURS employee,
  * computed BY the saldo core itself rather than by a hand-rolled copy in the composition
  * layer. Every server-side display of a MONTHLY_HOURS month Soll (the month-saldo endpoint,
@@ -560,6 +598,8 @@ export function monthlyHoursMonthSollMinutes(input: {
   }>;
   holidayDateStrings: Set<string>;
   defaultWorkDays: number[] | null | undefined;
+  /** Issue #1191 - required: the month Soll honours the company rules like the close. */
+  companyDayRules: CompanyDayRules | null;
 }): number | null {
   const scheduleType = String(input.schedule.type ?? "");
   const mh = Number(input.schedule.monthlyHours ?? 0);
@@ -595,6 +635,7 @@ export function monthlyHoursMonthSollMinutes(input: {
       unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
     })),
     holidayDateStrings: input.holidayDateStrings,
+    companyDayRules: input.companyDayRules,
     // Issue #599: the Soll alone is asked for; a correction moves the balance, never the Soll.
     accountCorrections: [],
     tenantConfig: {
@@ -754,8 +795,14 @@ export type ShiftBasedLeaveRelief = {
   /**
    * Issue #1187 - per relieving holiday date what it takes off the Soll (rounded once per date; 0
    * when absences already fill the week). A holiday on a non-usual day without a shift is not listed.
+   * Issue #1191: a `HALF_DAY` company date is listed too, with its company half.
    */
   holidayReliefByDate: ReadonlyMap<string, number>;
+  /**
+   * Issue #1191 - the `HALF_DAY` company dates that got a company half: the caller's absence rows
+   * relieve only the remaining half there (`calcLeaveAbsenceMinutesTz` `halfReliefDates`).
+   */
+  halfReliefDates: ReadonlySet<string>;
 };
 
 /**
@@ -784,6 +831,12 @@ export type ShiftBasedLeaveRelief = {
  * is already relieved, never credited. Per ISO week-part, holiday relief and the no-shift sick
  * fallback give way so that "holiday + absences <= contract Soll of the week".
  *
+ * Issue #1191: `halfCompanyDateStrings` are the `HALF_DAY` company dates (24./31.12.) of the range;
+ * `FULL_DAY_OFF` dates arrive merged into `holidayDateStrings`. A half date takes half of the usual
+ * day off the Soll (the planned shift of that day is ignored: a roster on a half day already reflects
+ * the closure), gives way under the same week cap and is NOT claimed: a full-day leave row relieves
+ * the remaining half, a sick day without a shift is ONE day split between company and row.
+ *
  * `reliefRule: "V2_1_1"` is for the diagnostic `shiftLostTime` ONLY (never for a result figure):
  * the rule before Issues #1187 / #1189 - no holiday relief, the contract average day for a
  * no-shift day, and a week room that knows only the CONTRACT credits and the planned netto.
@@ -798,6 +851,7 @@ export function shiftBasedLeaveRelief(input: {
   plannedNettoByDate: ReadonlyMap<string, number>;
   referenceNettoByDate: ReadonlyMap<string, number>;
   holidayDateStrings: ReadonlySet<string>;
+  halfCompanyDateStrings: ReadonlySet<string>;
   absences: CloseMonthInput["absences"];
   bsPriority: BsDayPriority;
   claimed: Set<string>;
@@ -813,6 +867,7 @@ export function shiftBasedLeaveRelief(input: {
     plannedNettoByDate,
     referenceNettoByDate,
     holidayDateStrings,
+    halfCompanyDateStrings,
     absences,
     bsPriority,
     claimed,
@@ -901,7 +956,8 @@ export function shiftBasedLeaveRelief(input: {
   // shift (any weekday); without one only a usual day loses working time (a day of the Angabe; empty
   // Angabe: any day but Sunday, the #1136 rule, and not a weekday the reference weeks' roster never
   // used) and joins the same candidate list as the no-shift sick days. A Berufsschultag keeps its
-  // priority (#1080). The 24./31.12. company rules are not holidays here; Issue #1191 handles them.
+  // priority (#1080). Issue #1191: a `FULL_DAY_OFF` company date arrives merged into
+  // `holidayDateStrings` and is handled here like any holiday; `HALF_DAY` dates follow below.
   const relievingHolidays = new Set<string>();
   const plannedHolidayNetto = new Map<string, number>();
   for (const dateStr of beforeLostTime ? [] : [...holidayDateStrings].sort()) {
@@ -921,6 +977,44 @@ export function shiftBasedLeaveRelief(input: {
     relievingHolidays.add(dateStr);
   }
 
+  // Issue #1191 - the HALF_DAY company dates: half of the usual day, decided with an EMPTY planned
+  // map (rank 1 is skipped on purpose). A sick day without a shift on such a date is ONE full-day
+  // candidate, split below between company and row; otherwise the company half is a half-day
+  // candidate and the date stays with the rows (vacation credit, planned sick netto).
+  const usualOnHalfDate = new Map<string, number>();
+  const halfReliefDates = new Set<string>();
+  const halfSplitDates = new Set<string>();
+  for (const dateStr of beforeLostTime ? [] : [...halfCompanyDateStrings].sort()) {
+    if (dateStr < rangeStartStr || dateStr > rangeEndStr) continue;
+    if (bsPriority.blocks(dateStr, claimed)) continue;
+    const day = new Date(dateStr + "T00:00:00Z");
+    const dow = day.getUTCDay();
+    const usual = usualWorkDays.length > 0 ? usualWorkDays.includes(dow) : dow !== 0;
+    const usualMinutes = shiftBasedLostDayMinutes({
+      dateStr,
+      usualWorkDays,
+      plannedNettoByDate: new Map(),
+      referenceNettoByDate,
+      contractAverageDayMinutes,
+    });
+    if (!usual || usualMinutes <= 0) continue;
+    usualOnHalfDate.set(dateStr, usualMinutes);
+    halfReliefDates.add(dateStr);
+    const split =
+      !plannedNettoByDate.has(dateStr) &&
+      approvedLeave.some(
+        (lr) =>
+          lr.creditBasis === "ROSTER" &&
+          dateStrInTz(lr.startDate, tz) <= dateStr &&
+          dateStrInTz(lr.endDate, tz) >= dateStr,
+      );
+    fallbackCandidates.push({ startDate: day, endDate: day, halfDay: !split });
+    if (split) {
+      fallbackCandidateDates.add(dateStr);
+      halfSplitDates.add(dateStr);
+    }
+  }
+
   // Per date: true when EVERY ROSTER row covering a PLANNED day is a half day (its planned
   // relief is then halved) - feeds the week-room accounting below.
   const plannedRosterAllHalf = new Map<string, boolean>();
@@ -928,6 +1022,7 @@ export function shiftBasedLeaveRelief(input: {
     if (lr.creditBasis !== "ROSTER") continue;
     iterateDaysInTz(lr.startDate, lr.endDate, tz, (dow, dateStr) => {
       if (relievingHolidays.has(dateStr)) return; // the holiday has the day
+      if (halfSplitDates.has(dateStr)) return; // already the one candidate of that date (#1191)
       const inSollRange = dateStr >= rangeStartStr && dateStr <= rangeEndStr;
       if (inSollRange && plannedNettoByDate.has(dateStr)) {
         // a planned shift always wins
@@ -951,7 +1046,7 @@ export function shiftBasedLeaveRelief(input: {
     rangeStart,
     rangeEnd,
     tz,
-    lostMinutes,
+    (dateStr) => usualOnHalfDate.get(dateStr) ?? lostMinutes(dateStr),
   );
   for (const [dateStr, netto] of plannedHolidayNetto) givingWayRaw.set(dateStr, netto);
 
@@ -970,11 +1065,28 @@ export function shiftBasedLeaveRelief(input: {
     [...bsPriority.dates].filter((d) => d >= rangeStartStr && d <= rangeEndStr),
   );
 
+  // Issue #1191: per date, true when EVERY CONTRACT row covering it is a half day. On a half
+  // company date every row keeps only the remaining half of the full day (company half + row half =
+  // the day); a half-day share is half a day, so its full day is twice the share.
+  const contractRowsAllHalf = new Map<string, boolean>();
+  for (const lr of approvedLeave) {
+    if (lr.creditBasis === "ROSTER" || halfReliefDates.size === 0) continue;
+    iterateDaysInTz(lr.startDate, lr.endDate, tz, (_dow, dateStr) => {
+      contractRowsAllHalf.set(dateStr, (contractRowsAllHalf.get(dateStr) ?? true) && lr.halfDay);
+    });
+  }
+  const contractCreditOn = (dateStr: string): number | undefined => {
+    const credit = sbLeaveCreditByDate.get(dateStr);
+    if (credit === undefined) return undefined;
+    if (!halfReliefDates.has(dateStr)) return credit;
+    return remainingHalfMinutes(contractRowsAllHalf.get(dateStr) ? credit * 2 : credit);
+  };
+
   // CONTRACT credits and the planned sick netto.
   iterateDaysInTz(rangeStart, rangeEnd, tz, (_dow, dateStr) => {
     if (fallbackCandidateDates.has(dateStr) || relievingHolidays.has(dateStr)) return;
     if (bsPriority.dates.has(dateStr)) return;
-    const contractCredit = sbLeaveCreditByDate.get(dateStr);
+    const contractCredit = contractCreditOn(dateStr);
     if (contractCredit !== undefined) {
       addRelieved(dateStr, contractCredit);
       return;
@@ -1019,7 +1131,11 @@ export function shiftBasedLeaveRelief(input: {
           new Date(first + "T00:00:00Z"),
           new Date(last + "T00:00:00Z"),
           tz,
-          { halfDay: Boolean(ab.halfDay), excludeHolidays: bsPriority.exclusion(capClaimed) },
+          {
+            halfDay: Boolean(ab.halfDay),
+            excludeHolidays: bsPriority.exclusion(capClaimed),
+            halfReliefDates,
+          },
         ),
       );
     }
@@ -1048,6 +1164,17 @@ export function shiftBasedLeaveRelief(input: {
     holidayReliefByDate.set(dateStr, minutes);
     holidayMinutes += minutes;
     claimed.add(dateStr);
+  }
+  // Issue #1191: the company half of each half date, rounded once; NOT claimed. On a split date the
+  // rest of the one capped value belongs to the sick row.
+  const halfSplitRemainder = new Map<string, number>();
+  for (const dateStr of halfReliefDates) {
+    const value = givingWayByDate.get(dateStr) ?? 0;
+    const split = halfSplitDates.has(dateStr);
+    const company = Math.round(split ? value / 2 : value);
+    if (split) halfSplitRemainder.set(dateStr, remainingHalfMinutes(value));
+    holidayReliefByDate.set(dateStr, company);
+    holidayMinutes += company;
   }
 
   let creditMinutes = 0;
@@ -1078,9 +1205,11 @@ export function shiftBasedLeaveRelief(input: {
         const planned = plannedNettoByDate.get(dateStr);
         // The fallback map is already halved for a half day by the kernel - never halve twice.
         if (planned !== undefined) plannedPart += planned * (lr.halfDay ? 0.5 : 1);
-        else fallbackPart += givingWayByDate.get(dateStr) ?? 0;
+        else {
+          fallbackPart += halfSplitRemainder.get(dateStr) ?? givingWayByDate.get(dateStr) ?? 0;
+        }
       } else {
-        plannedPart += sbLeaveCreditByDate.get(dateStr) ?? 0;
+        plannedPart += contractCreditOn(dateStr) ?? 0;
       }
     });
     const rowCredit = Math.round(plannedPart + fallbackPart); // D-09: round once, per row
@@ -1101,6 +1230,7 @@ export function shiftBasedLeaveRelief(input: {
     overtimeCompensationMinutes,
     holidayMinutes,
     holidayReliefByDate,
+    halfReliefDates,
   };
 }
 
@@ -1146,7 +1276,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
     shifts,
     approvedLeave,
     absences,
-    holidayDateStrings,
+    holidayDateStrings: inputHolidayDateStrings,
     tenantConfig,
     employeeSlots,
     patternSlots,
@@ -1224,6 +1354,17 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
   // caller — including the live SHIFT_BASED roster proration, which needs the full-month
   // C_net — is byte-identical. With an exit before monthEnd, every site below clips to it.
   const sollRangeEnd = exitDateNorm !== null && exitDateNorm < monthEnd ? exitDateNorm : monthEnd;
+
+  // Issue #1191 (§ 615 Satz 1 und 3 BGB): the company rules for 24./31.12. join here, once, over
+  // this call's own window. `holidayDateStrings` below therefore includes the FULL_DAY_OFF days, so
+  // they behave like holidays for every schedule type (gaps, R, day goal, Soll, leave exclusion).
+  // HALF_DAY days stay workdays and take half in the two branches below.
+  const { holidays: holidayDateStrings, halfDates: halfCompanyDates } = companyDaysForSoll(
+    inputHolidayDateStrings,
+    input.companyDayRules ?? null,
+    dateStrInTz(effectiveStart, tz),
+    dateStrInTz(sollRangeEnd, tz),
+  );
 
   // ── Step 2: Compute entry dates set ──────────────────────────────────────
   //
@@ -1632,6 +1773,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
         plannedNettoByDate,
         referenceNettoByDate,
         holidayDateStrings,
+        halfCompanyDateStrings: halfCompanyDates,
         absences,
         bsPriority,
         claimed, // the relieving holidays are claimed here, before the absence loop
@@ -1667,6 +1809,8 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
         absenceCredit += calcLeaveAbsenceMinutesTz(schedule, absStart, absEnd, tz, {
           halfDay: Boolean(ab.halfDay),
           excludeHolidays: yields ? bsPriority.exclusion(claimed) : bs ? undefined : claimed,
+          // Issue #1191: empty under the v2.1.1 diagnostic, which knows no company day.
+          halfReliefDates: yields ? leave.halfReliefDates : undefined,
         });
         if (yields) bsPriority.claim(absStart, absEnd, claimed);
         else if (!bs) claimDays(absStart, absEnd, tz, claimed);
@@ -1834,6 +1978,21 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       }
     }
 
+    // Issue #1191: a HALF_DAY company date takes half of what the day is worth
+    // (companyHalfDayReliefMinutes). It is not claimed: a full-day row on it relieves the remaining
+    // half (`halfReliefDates` below).
+    const nsHalfRelief = new Set<string>();
+    for (const hDateStr of halfCompanyDates) {
+      if (hDateStr < effectiveStartStr || hDateStr > effectiveEndStr) continue;
+      const relief = companyHalfDayReliefMinutes(schedule, hDateStr, tz, {
+        bsDates: bsPriority.dates,
+        defaultWorkDays: tenantConfig?.defaultWorkDays,
+      });
+      if (relief === null) continue;
+      holidayMinutes += relief;
+      nsHalfRelief.add(hDateStr);
+    }
+
     // D-06: holiday dates as Set<string> for excludeHolidays inside leave/absence Soll-reduction,
     // so a holiday inside an approved leave/absence range is NOT double-deducted.
     // holidayDateStrings is already YYYY-MM-DD in tenant TZ from the caller.
@@ -1869,6 +2028,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
         halfDay: Boolean(lr.halfDay),
         excludeHolidays: bsPriority.exclusion(nsClaimed), // D-06 holidays + D-15 claimed days + D-03 BS days
         defaultWorkDays: tenantConfig?.defaultWorkDays, // Issue #433 (D-05) — MONTHLY_HOURS only
+        halfReliefDates: nsHalfRelief, // Issue #1191
       });
       leaveMinutes += rowCredit;
       // Issue #220: the withdrawal is THIS row's credit, not a second computation of it.
@@ -1910,6 +2070,7 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
             ? holidayExcludeSet
             : nsClaimed,
         defaultWorkDays: tenantConfig?.defaultWorkDays, // Issue #433 (D-05) — MONTHLY_HOURS only
+        halfReliefDates: yields ? nsHalfRelief : undefined, // Issue #1191
       });
       if (yields) bsPriority.claim(absStart, absEnd, nsClaimed);
       else if (!bs) claimDays(absStart, absEnd, tz, nsClaimed);
@@ -2264,6 +2425,7 @@ export async function computeWeekProgress(
       breakOver6hOverride: employee.breakOver6hOverride ?? null,
       breakOver9hOverride: employee.breakOver9hOverride ?? null,
       birthDate: employee.birthDate ?? null, // Issue #1056
+      companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
       shifts: pieceShifts,
       referenceShifts: pieceReferenceShifts,
       approvedLeave: approvedLeaveInput,

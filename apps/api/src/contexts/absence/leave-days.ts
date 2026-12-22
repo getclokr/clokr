@@ -11,9 +11,12 @@ import { FastifyInstance } from "fastify";
 import { Prisma } from "@clokr/db";
 import {
   calculateWorkDays,
+  companyDaysForSoll, // Issue #1191 — the company rule 24./31.12., see resolveLeaveDays()
   findDefaultSalon,
   holidaysAtWorkLocation,
   holidaysForSalon,
+  loadCompanyDayRules,
+  rangeTouchesCompanyDayDates,
   snapToMonthFirstUtc, // Issue #450 (D-04) — normalizes a legacy non-1st validFrom in loadVacationContractSegments
 } from "../platform"; // Phase 71b (issue #71, D-04) — the engine/state map are gone from this file, see getHolidayMap()
 import { getWorkedEntriesInRange, getValidWorkedEntriesInRange } from "../time-tracking"; // Phase 71b (issue #71) — T2, the work-location rule's entry half; getValidWorkedEntriesInRange (T1): Issue #1082 (D-03) — a valid closed WORK entry holds its day
@@ -912,6 +915,13 @@ async function countedVacationSiblingRequests(
  * SAME function (via `shifts.ts`, which imports it and passes it in as part of `RecalcDeps`) to
  * recompute a provisional request's days after a roster change — no second implementation of
  * the count/day resolution chain is allowed to exist (D-04).
+ *
+ * Issue #1191 (D-06) — the tenant company rule 24./31.12. is priced HERE and nowhere else, for
+ * every leave type and schedule type: leave releases from a work obligation (§ 1, § 3 Abs. 1
+ * BUrlG), so a day the employer has released with pay costs no leave day (`FULL_DAY_OFF`, like a
+ * holiday) and a half released day half of what the date would cost (`HALF_DAY`). A half-day
+ * request costs 0 on a free date and stays 0.5 on a half one. A date in `holidays` stays a holiday.
+ * Stored prices are never repriced by this.
  */
 export async function resolveLeaveDays(
   prisma: DbClient,
@@ -955,6 +965,23 @@ export async function resolveLeaveDays(
       hi === segments.length - 1 ? null : addUtcDays(utcDay(segments[hi + 1].from), -1);
     return { lowerBound, upperBound };
   };
+
+  // Issue #1191 (D-06) — the rules are read only when the range names a 24.12. or a 31.12. A
+  // FULL_DAY_OFF date joins a COPY of the holiday set; a HALF_DAY date is priced by priceWith().
+  const startKey = start.toISOString().slice(0, 10);
+  const endKey = end.toISOString().slice(0, 10);
+  const company = companyDaysForSoll(
+    holidays,
+    rangeTouchesCompanyDayDates(startKey, endKey)
+      ? await loadCompanyDayRules(prisma, tenantId)
+      : null,
+    startKey,
+    endKey,
+  );
+  // Both kernels answer 0.5 for a half-day request without reading any holiday set, so a half day
+  // on a date the company gave off needs this explicit check.
+  const isHalfDayOnCompanyDayOff =
+    halfDay && company.holidays.has(startKey) && !holidays.has(startKey);
 
   // Issue #448 (D-02) — the dispatch body, extracted so the BS-priced run and the BS-free
   // baseline run below share the IDENTICAL day-count logic for every schedule type; only the
@@ -1098,12 +1125,26 @@ export async function resolveLeaveDays(
     return { days: totalDays, provisional: false };
   };
 
+  // Issue #1191 (D-06) — the price of a holiday set under the company rule: a HALF_DAY date that the
+  // set does not already hold costs half of what it costs as a working day. Same kernels twice,
+  // never a second day counter.
+  const priceWith = async (
+    holidaySet: Set<string>,
+  ): Promise<{ days: number; provisional: boolean }> => {
+    if (isHalfDayOnCompanyDayOff) return { days: 0, provisional: false };
+    const charged = await dispatch(holidaySet);
+    const halfDates = [...company.halfDates].filter((d) => !holidaySet.has(d));
+    if (halfDay || halfDates.length === 0) return charged;
+    const free = await dispatch(new Set([...holidaySet, ...halfDates]));
+    return { ...charged, days: charged.days - (charged.days - free.days) / 2 };
+  };
+
   const excludeBs =
     pricing.mode === "isolated" ||
     (pricing.mode === "request" && vocationalSchoolDisplacesLeave(pricing.leaveTypeCode));
 
   if (!excludeBs) {
-    const result = await dispatch(holidays);
+    const result = await priceWith(company.holidays);
     return { ...result, vocationalSchoolDates: [], vocationalSchoolOnly: false };
   }
 
@@ -1111,20 +1152,20 @@ export async function resolveLeaveDays(
   const vocationalSchoolDates = Array.from(bsDates).sort();
 
   if (bsDates.size === 0) {
-    const result = await dispatch(holidays);
+    const result = await priceWith(company.holidays);
     return { ...result, vocationalSchoolDates, vocationalSchoolOnly: false };
   }
 
-  // Never mutate the caller's `holidays` Set — a fresh copy, holidays ∪ BS dates.
-  const pricedHolidays = new Set([...holidays, ...bsDates]);
-  const priced = await dispatch(pricedHolidays);
+  // Never mutate the caller's `holidays` Set — a fresh copy, holidays (incl. the company days off) ∪
+  // BS dates. A HALF_DAY date that is a Berufsschultag is in the set and so not halved again.
+  const pricedHolidays = new Set([...company.holidays, ...bsDates]);
+  const priced = await priceWith(pricedHolidays);
 
   // Issue #448: both kernels short-circuit a half-day request BEFORE consulting the holiday Set
   // at all (calculate-work-days.ts, vacation-calc.ts's SHIFT_BASED half-day branch both return
   // their 0.5/0 answer unconditionally) — a half day therefore needs an EXPLICIT BS check here,
   // the kernel never looks at the Set for it. #449 guarantees a half-day request is always a
   // single date, so `start` IS the whole range.
-  const startKey = start.toISOString().slice(0, 10);
   const priceIsHalfDayOnBs = halfDay && bsDates.has(startKey);
   const priceDays = priceIsHalfDayOnBs ? 0 : priced.days;
 
@@ -1135,7 +1176,7 @@ export async function resolveLeaveDays(
   // Only now — priced at 0 with at least one BS date in range — compute the BS-free baseline
   // to decide whether this was a PURE BS request (baseline > 0) or a genuine 0-day request
   // (e.g. a holiday-only range with no chargeable day either way).
-  const baseline = await dispatch(holidays);
+  const baseline = await priceWith(company.holidays);
   return {
     ...priced,
     days: priceDays,

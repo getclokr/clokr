@@ -183,6 +183,17 @@ export type {
   WorkLocationEntry,
   HolidaysByEmployee,
 } from "./facade/holiday-resolution";
+// Issue #1191: the tenant company rules for 24./31.12. - the one decider and the one precedence
+// merge with the holiday set. The two resolvers above never yield these days.
+export {
+  COMPANY_DAY_RULES_DEFAULT_FROM_YEAR,
+  companyDayRulesOf,
+  companyDaysForSoll,
+  companyDaysInRange,
+  loadCompanyDayRules,
+  rangeTouchesCompanyDayDates,
+} from "./company-days";
+export type { CompanyDayKind, CompanyDayRules } from "./company-days";
 // Phase 75b (#75) + Phase 76b (#76): the seven global system roles (Admin, Manager, Mitarbeiter,
 // plus the four templates Inhaber, Salonmanager, Personalabteilung, Ausbilder) — fixed ids,
 // display names and the permission sets. Code identifies a system role by id only.

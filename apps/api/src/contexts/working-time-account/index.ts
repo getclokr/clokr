@@ -140,6 +140,7 @@ export { monthlyHoursMonthSollMinutes } from "./close-employee-month";
 // Issue #1089 — the ONE Berufsschule priority rule of #1080, a pure function with no Prisma; the
 // roster Planungs-Soll (GET /shifts/week) reads it here instead of restating it.
 export { bsDayPriority } from "./close-employee-month";
+export { companyHalfDayReliefMinutes } from "./close-employee-month"; // Issue #1191
 // Issue #1142 - pure functions, no Prisma: the roster Planungs-Soll reads the saldo core's
 // SHIFT_BASED leave relief here instead of restating the #429 / #1136 rule.
 export {
