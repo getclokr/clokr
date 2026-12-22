@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { getTestApp, closeTestApp, seedTestData, cleanupTestData } from "../../src/__tests__/setup";
-import { nextWeekdayStr, pastDateStr } from "../../src/__tests__/test-dates";
+import { nextWeekdayStr, pastDateStr, todayStr, utcMidnight } from "../../src/__tests__/test-dates";
 import { invalidReasonFields } from "../../src/contexts/time-tracking/invalid-reason";
 import {
   main,
@@ -44,6 +44,7 @@ describe("audit-1085-open-entries-outside-window (Issue #1085)", () => {
   let oldDeletedId: string;
   let oldPendingRetroId: string;
   let oldOpenDay: string;
+  let runToday: string;
   let run: { code: number; lines: string[] };
   let countsBefore: { requests: number; entries: number };
 
@@ -106,6 +107,7 @@ describe("audit-1085-open-entries-outside-window (Issue #1085)", () => {
     ).id;
 
     countsBefore = await counts();
+    runToday = todayStr();
     run = await capture(() => main([], app.prisma));
   });
 
@@ -129,7 +131,13 @@ describe("audit-1085-open-entries-outside-window (Issue #1085)", () => {
     expect(own[0]).toContain(`employeeId=${data.employee.id}`);
     expect(own[0]).toContain(`tenantId=${data.tenant.id}`);
     expect(own[0]).toContain(`date=${oldOpenDay}`);
-    expect(own[0]).toMatch(/ageDays=\d{3}\b/);
+    // nextWeekdayStr moves the 100-days-ago day forward over weekends and holidays, so the age is
+    // 96..100 depending on the run date: the exact calendar-day difference is asserted.
+    const expectedAge = Math.round(
+      (utcMidnight(runToday).getTime() - utcMidnight(oldOpenDay).getTime()) / 86_400_000,
+    );
+    expect(expectedAge).toBeGreaterThan(10);
+    expect(own[0]).toContain(`ageDays=${expectedAge} windowDays=10`);
     expect(own[0]).toContain("windowDays=10");
     expect(own[0]).toContain("locked=false");
   });
