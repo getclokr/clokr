@@ -13,7 +13,12 @@
 import type { PrismaClient } from "@clokr/db";
 import { getWorkedEntriesInRange } from "../time-tracking"; // Phase 100B Plan 08 — T2
 import { getAbsencesOverlapping, getActiveLeaveOverlapping } from "../absence"; // Phase 100B Plan 12 — A4; Plan 13 — A2; Issue #446
-import { holidaysAtWorkLocation } from "../platform"; // Phase 71b (issue #71) — work-location resolution
+import {
+  holidaysAtWorkLocation, // Phase 71b (issue #71) — work-location resolution
+  companyDaysForSoll, // Issue #1191
+  loadCompanyDayRules,
+  rangeTouchesCompanyDayDates,
+} from "../platform";
 import { dateStrInTz, monthDayBounds } from "./timezone";
 
 /**
@@ -49,6 +54,9 @@ import { dateStrInTz, monthDayBounds } from "./timezone";
  *  absencesByEmp  - Map<employeeId, Absence[]> — absences overlapping range
  *  holidaysByEmp  - Map<employeeId, Set<string>> — statutory + manual holiday dates at that
  *                   employee's own WORK LOCATION (§ 2 EFZG, Phase 71b), never tenant-wide
+ *  gapHolidayDatesByEmp - Map<employeeId, Set<string>> - the dates that are no missing day: the
+ *                   holidays above plus the FULL_DAY_OFF company dates 24./31.12. (Issue #1191).
+ *                   Every gap check reads this one; a HALF_DAY company date stays a workday.
  */
 export async function fetchCloseMonthData(
   prisma: PrismaClient,
@@ -151,9 +159,29 @@ export async function fetchCloseMonthData(
     absencesByEmp.get(ab.employeeId)!.push(ab);
   }
 
+  // Issue #1191: the company rules are tenant-wide and only read when the range can name one.
+  const fromDay = dateStrInTz(start, tz);
+  const toDay = dateStrInTz(end, tz);
+  const companyDayRules = rangeTouchesCompanyDayDates(fromDay, toDay)
+    ? await loadCompanyDayRules(prisma, tenantId)
+    : null;
+  const gapHolidayDatesByEmp = new Map<string, Set<string>>();
+
   for (const employeeId of employeeIds) {
-    holidaysByEmp.set(employeeId, new Set(holidaysByEmployee.get(employeeId)?.keys() ?? []));
+    const holidays = new Set(holidaysByEmployee.get(employeeId)?.keys() ?? []);
+    holidaysByEmp.set(employeeId, holidays);
+    gapHolidayDatesByEmp.set(
+      employeeId,
+      companyDaysForSoll(holidays, companyDayRules, fromDay, toDay).holidays,
+    );
   }
 
-  return { snapshotsByEmp, entriesByEmp, leaveByEmp, absencesByEmp, holidaysByEmp };
+  return {
+    snapshotsByEmp,
+    entriesByEmp,
+    leaveByEmp,
+    absencesByEmp,
+    holidaysByEmp,
+    gapHolidayDatesByEmp,
+  };
 }

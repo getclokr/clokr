@@ -17,7 +17,7 @@
 import { getBookedMonthCorrections } from "./booked-month-corrections"; // Issue #599
 import { FastifyInstance } from "fastify";
 import { getTenantTimezone, dateStrInTz, monthRangeUtc, monthDayBounds } from "./timezone";
-import { holidaysAtWorkLocation } from "../platform"; // Phase 71b (issue #71) — central resolver
+import { companyDayRulesOf, holidaysAtWorkLocation } from "../platform"; // Phase 71b (issue #71) — central resolver
 import {
   closeEmployeeMonth,
   toCloseMonthApprovedLeave,
@@ -531,6 +531,7 @@ export async function recalculateSnapshots(
         unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
       })),
       holidayDateStrings,
+      companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
       // Issue #599 — booked corrections of closed months, an account movement of this month.
       accountCorrections: await getBookedMonthCorrections(
         app.prisma,

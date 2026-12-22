@@ -38,6 +38,7 @@
  *   2 — `--check` found a difference between the committed baseline and a fresh run
  */
 import { config } from "dotenv";
+import { companyDayRulesOf } from "../src/contexts/platform/company-days"; // Issue #1191, pure
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve as resolvePath } from "node:path";
@@ -814,6 +815,7 @@ export async function run(): Promise<number> {
             approvedLeave: approvedLeave as CloseMonthInput["approvedLeave"],
             absences: absences as CloseMonthInput["absences"],
             holidayDateStrings,
+            companyDayRules: companyDayRulesOf(closeTenantConfig), // Issue #1191
             tenantConfig: closeTenantConfig
               ? {
                   defaultBreakOver6h: closeTenantConfig.defaultBreakOver6h,

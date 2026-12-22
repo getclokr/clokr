@@ -531,6 +531,29 @@ export function rosterPlannedNettoByDate(
 }
 
 /**
+ * Issue #1191 - what a HALF_DAY company date (24./31.12.) takes off the Soll of a day under a
+ * contract other than SHIFT_BASED: half of what the day is worth, the same kernel as a half-day
+ * leave. `null` on a Berufsschultag: that day is relieved by the Berufsschule alone (#1080).
+ * The one place of the rule - the saldo core and the roster Planungs-Soll both call it.
+ */
+export function companyHalfDayReliefMinutes(
+  schedule: Record<string, unknown>,
+  dateStr: string,
+  tz: string,
+  options: {
+    bsDates: ReadonlySet<string>;
+    defaultWorkDays: readonly number[] | null | undefined;
+  },
+): number | null {
+  if (options.bsDates.has(dateStr)) return null;
+  const date = new Date(dateStr + "T00:00:00Z");
+  return calcLeaveAbsenceMinutesTz(schedule, date, date, tz, {
+    halfDay: true,
+    defaultWorkDays: options.defaultWorkDays,
+  });
+}
+
+/**
  * Issue #433 (D-11) — the full calendar month's net Soll of a MONTHLY_HOURS employee,
  * computed BY the saldo core itself rather than by a hand-rolled copy in the composition
  * layer. Every server-side display of a MONTHLY_HOURS month Soll (the month-saldo endpoint,
@@ -575,6 +598,8 @@ export function monthlyHoursMonthSollMinutes(input: {
   }>;
   holidayDateStrings: Set<string>;
   defaultWorkDays: number[] | null | undefined;
+  /** Issue #1191 - required: the month Soll honours the company rules like the close. */
+  companyDayRules: CompanyDayRules | null;
 }): number | null {
   const scheduleType = String(input.schedule.type ?? "");
   const mh = Number(input.schedule.monthlyHours ?? 0);
@@ -610,6 +635,7 @@ export function monthlyHoursMonthSollMinutes(input: {
       unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
     })),
     holidayDateStrings: input.holidayDateStrings,
+    companyDayRules: input.companyDayRules,
     // Issue #599: the Soll alone is asked for; a correction moves the balance, never the Soll.
     accountCorrections: [],
     tenantConfig: {
@@ -1952,18 +1978,18 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
       }
     }
 
-    // Issue #1191: a HALF_DAY company date takes half of what the day is worth, the same kernel as a
-    // half-day leave. It is not claimed: a full-day row on it relieves the remaining half
-    // (`halfReliefDates` below). No company half on a Berufsschultag (one relief per day, #1080).
+    // Issue #1191: a HALF_DAY company date takes half of what the day is worth
+    // (companyHalfDayReliefMinutes). It is not claimed: a full-day row on it relieves the remaining
+    // half (`halfReliefDates` below).
     const nsHalfRelief = new Set<string>();
     for (const hDateStr of halfCompanyDates) {
       if (hDateStr < effectiveStartStr || hDateStr > effectiveEndStr) continue;
-      if (bsPriority.dates.has(hDateStr)) continue;
-      const hDate = new Date(hDateStr + "T00:00:00Z");
-      holidayMinutes += calcLeaveAbsenceMinutesTz(schedule, hDate, hDate, tz, {
-        halfDay: true,
+      const relief = companyHalfDayReliefMinutes(schedule, hDateStr, tz, {
+        bsDates: bsPriority.dates,
         defaultWorkDays: tenantConfig?.defaultWorkDays,
       });
+      if (relief === null) continue;
+      holidayMinutes += relief;
       nsHalfRelief.add(hDateStr);
     }
 

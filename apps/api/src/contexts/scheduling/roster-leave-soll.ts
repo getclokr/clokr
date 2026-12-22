@@ -51,6 +51,10 @@ function dayStart(iso: string): Date {
  * leave. `absencesByEmp` are only read to keep "holiday + absences <= contract of the week"; they
  * are never booked here.
  *
+ * Issue #1191: `holidaysByEmp` already holds the FULL_DAY_OFF company dates; `halfCompanyDaysByEmp`
+ * are the HALF_DAY ones. Their company half is part of `holidayMinutesByEmp`, and the dates that got
+ * one come back in `halfReliefDatesByEmp`, so the roster's absence loop relieves only the rest.
+ *
  * The days it prices are claimed into `claimSetFor(person)`, so the roster's Ø-day loops find them
  * already claimed and price them at 0; days of a non-SHIFT_BASED contract in a mixed week stay with
  * those loops. The week is priced per calendar-month piece and per contract, like the saldo closes
@@ -80,6 +84,7 @@ export async function shiftBasedLeaveMinutesByEmp(
       leaveType: { code: string | null } | null;
     }>;
     holidaysByEmp: ReadonlyMap<string, ReadonlySet<string>>;
+    halfCompanyDaysByEmp: ReadonlyMap<string, ReadonlySet<string>>;
     absencesByEmp: ReadonlyMap<
       string,
       ReadonlyArray<{
@@ -102,12 +107,14 @@ export async function shiftBasedLeaveMinutesByEmp(
 ): Promise<{
   leaveMinutesByEmp: Map<string, number>;
   holidayMinutesByEmp: Map<string, number>;
+  halfReliefDatesByEmp: Map<string, Set<string>>;
 }> {
   const { employees, weekDays, schedulesByDay, leave, bsDaysByEmp, tz, tenantConfig } = input;
-  const { holidaysByEmp, absencesByEmp } = input;
+  const { holidaysByEmp, halfCompanyDaysByEmp, absencesByEmp } = input;
   const leaveMinutesByEmp = new Map<string, number>();
   const holidayMinutesByEmp = new Map<string, number>();
-  const result = { leaveMinutesByEmp, holidayMinutesByEmp };
+  const halfReliefDatesByEmp = new Map<string, Set<string>>();
+  const result = { leaveMinutesByEmp, holidayMinutesByEmp, halfReliefDatesByEmp };
 
   const leaveByEmp = new Map<string, typeof leave>();
   for (const lr of leave) {
@@ -116,10 +123,14 @@ export async function shiftBasedLeaveMinutesByEmp(
   const persons = employees.filter((emp) => {
     const perDay = schedulesByDay.get(emp.id) ?? [];
     const holidays = holidaysByEmp.get(emp.id);
+    const halfDays = halfCompanyDaysByEmp.get(emp.id);
     return (
       perDay.some((ws) => ws?.type === "SHIFT_BASED") &&
       (leaveByEmp.has(emp.id) ||
-        weekDays.some((iso, i) => perDay[i]?.type === "SHIFT_BASED" && holidays?.has(iso)))
+        weekDays.some(
+          (iso, i) =>
+            perDay[i]?.type === "SHIFT_BASED" && (holidays?.has(iso) || halfDays?.has(iso)),
+        ))
     );
   });
   if (persons.length === 0 || weekDays.length === 0) return result;
@@ -190,11 +201,17 @@ export async function shiftBasedLeaveMinutesByEmp(
         plannedNettoByDate,
         referenceNettoByDate,
         holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set<string>(),
-        halfCompanyDateStrings: new Set<string>(),
+        halfCompanyDateStrings: halfCompanyDaysByEmp.get(emp.id) ?? new Set<string>(),
         absences: [...(absencesByEmp.get(emp.id) ?? [])],
         bsPriority: bsDayPriority(bsInRun, tz),
         claimed: input.claimSetFor(emp.id),
       });
+      if (relief.halfReliefDates.size > 0) {
+        halfReliefDatesByEmp.set(
+          emp.id,
+          new Set([...(halfReliefDatesByEmp.get(emp.id) ?? []), ...relief.halfReliefDates]),
+        );
+      }
       if (relief.creditMinutes > 0) {
         leaveMinutesByEmp.set(emp.id, (leaveMinutesByEmp.get(emp.id) ?? 0) + relief.creditMinutes);
       }

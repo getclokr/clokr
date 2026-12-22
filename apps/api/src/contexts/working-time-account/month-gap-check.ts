@@ -36,7 +36,7 @@
  */
 
 import type { Prisma } from "@clokr/db";
-import { holidaysAtWorkLocation } from "../platform";
+import { companyDaysForSoll, holidaysAtWorkLocation, loadCompanyDayRules } from "../platform";
 import { getShiftsInRange } from "../scheduling";
 import { getWorkedEntriesInRange } from "../time-tracking";
 import { getAbsencesOverlapping, getActiveLeaveOverlapping } from "../absence"; // Issue #446 — A2, effective leave
@@ -136,6 +136,14 @@ export async function detectMonthGaps(
     if (exitDateNorm < monthLastDay) effectiveEnd = exitDateNorm;
   }
 
+  // Issue #1191: a FULL_DAY_OFF company date (24./31.12.) is never a missing day.
+  const { holidays: gapHolidayDates } = companyDaysForSoll(
+    holidayDateStrings,
+    await loadCompanyDayRules(db, tenantId),
+    dateStrInTz(monthFirstDay, tz),
+    dateStrInTz(monthLastDay, tz),
+  );
+
   const result = findMissingWorkdays({
     schedule,
     effectiveStart,
@@ -152,7 +160,7 @@ export async function detectMonthGaps(
       endDate: ab.endDate,
       halfDay: ab.halfDay,
     })),
-    holidayDateStrings,
+    holidayDateStrings: gapHolidayDates,
     rosterDates,
   });
 

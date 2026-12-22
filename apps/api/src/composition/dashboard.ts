@@ -1,7 +1,7 @@
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
-import { requirePermission } from "../contexts/platform";
+import { companyDayRulesOf, requirePermission } from "../contexts/platform";
 import {
   holidaysAtWorkLocation,
   accessContextFromRequest,
@@ -333,7 +333,13 @@ export async function dashboardRoutes(app: FastifyInstance) {
       const tenantConfig = isMonthlyHoursSchedule
         ? await app.prisma.tenantConfig.findUnique({
             where: { tenantId },
-            select: { defaultWorkDays: true },
+            select: {
+              defaultWorkDays: true,
+              // Issue #1191: passed through to the saldo core, which owns the rule.
+              christmasEveRule: true,
+              newYearsEveRule: true,
+              holidayRulesValidFromYear: true,
+            },
           })
         : null;
 
@@ -466,6 +472,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
                 absences: monthAbsences,
                 holidayDateStrings: new Set(holidayDates.keys()),
                 defaultWorkDays: tenantConfig?.defaultWorkDays,
+                companyDayRules: companyDayRulesOf(tenantConfig),
               }) ?? 0;
           }
         }
