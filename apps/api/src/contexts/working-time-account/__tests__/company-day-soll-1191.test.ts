@@ -416,6 +416,47 @@ describe("Issue #1191 - SHIFT_BASED sick and vacation on a company date", () => 
   );
 });
 
+describe("Issue #1191 - a half-day row on a half company date relieves only the remaining half", () => {
+  // A day of 375 minutes: company Math.round(375 / 2) = 188, the row 375 - 188 = 187.
+  const ODD_DAY: Record<string, unknown> = {
+    type: "FIXED_SCHEDULE",
+    weeklyHours: 31.25,
+    workDays: MO_FR,
+    ...hours(6.25, MO_FR),
+  };
+  const halfRow = leave(dec(24), dec(24), { half: true, probe: true });
+  const halfAbsence = { ...absence(dec(24), dec(24)), halfDay: true };
+
+  it.each([
+    ["FIXED", ODD_DAY, 375, 188],
+    ["FLEXTIME", { ...FLEX_40, weeklyHours: 31.25 }, 375, 188],
+    ["MONTHLY_HOURS", MH_80, 209, 105],
+    ["SHIFT_BASED", SB, 375, 188],
+  ] as const)(
+    "%s: a half-day leave row and the company half are one day",
+    (_n, s, day, company) => {
+      const before = run(s, [], {}).expectedMinutes;
+      const r = run(s, [], { companyDayRules: HALF, approvedLeave: [halfRow] });
+      expect(r.overtimeCompensationMinutes).toBe(day - company);
+      expect(before - r.expectedMinutes).toBe(day);
+    },
+  );
+
+  it.each([
+    ["FIXED", ODD_DAY, 375],
+    ["MONTHLY_HOURS", MH_80, 209],
+    ["SHIFT_BASED", SB, 375],
+  ] as const)("%s: a half-day Absence row and the company half are one day", (_n, s, day) => {
+    const r = run(s, [], { companyDayRules: HALF, absences: [halfAbsence] });
+    expect(run(s, [], {}).expectedMinutes - r.expectedMinutes).toBe(day);
+  });
+
+  it("without a company date a half-day row keeps its value", () => {
+    const r = run(ODD_DAY, [], { approvedLeave: [halfRow] });
+    expect(r.overtimeCompensationMinutes).toBe(188);
+  });
+});
+
 describe("Issue #1191 - Berufsschule keeps its priority", () => {
   const bs = [absence(dec(24), dec(24), "VOCATIONAL_SCHOOL", "PATTERN")];
 
@@ -472,7 +513,7 @@ describe("Issue #1191 - calcLeaveAbsenceMinutesTz halfReliefDates", () => {
     expect(call(MH_80, { halfReliefDates: half24 }, [D(dec(23)), D(dec(24))])).toBe(313);
   });
 
-  it("is ignored for a half-day row", () => {
+  it("leaves a half-day row unchanged where the day value is even", () => {
     expect(call(FIXED_40, { halfDay: true, halfReliefDates: half24 })).toBe(
       call(FIXED_40, { halfDay: true }),
     );

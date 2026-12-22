@@ -84,6 +84,7 @@ import {
 } from "../platform";
 import { getShiftsInRange } from "../scheduling"; // Phase 100B Plan 05 — S1 (computeWeekProgress)
 import {
+  remainingHalfMinutes, // Issue #1191 - the rest of a day on a half company date
   calcExpectedMinutesTz,
   calcLeaveAbsenceMinutesTz,
   calcMonthlyHoursHolidayMinutesTz, // Issue #433 (D-03/D-06)
@@ -1039,7 +1040,8 @@ export function shiftBasedLeaveRelief(input: {
   );
 
   // Issue #1191: per date, true when EVERY CONTRACT row covering it is a half day. On a half
-  // company date a full-day row keeps only the remaining half (company half + row half = the day).
+  // company date every row keeps only the remaining half of the full day (company half + row half =
+  // the day); a half-day share is half a day, so its full day is twice the share.
   const contractRowsAllHalf = new Map<string, boolean>();
   for (const lr of approvedLeave) {
     if (lr.creditBasis === "ROSTER" || halfReliefDates.size === 0) continue;
@@ -1050,9 +1052,8 @@ export function shiftBasedLeaveRelief(input: {
   const contractCreditOn = (dateStr: string): number | undefined => {
     const credit = sbLeaveCreditByDate.get(dateStr);
     if (credit === undefined) return undefined;
-    return halfReliefDates.has(dateStr) && contractRowsAllHalf.get(dateStr) === false
-      ? credit - Math.round(credit / 2)
-      : credit;
+    if (!halfReliefDates.has(dateStr)) return credit;
+    return remainingHalfMinutes(contractRowsAllHalf.get(dateStr) ? credit * 2 : credit);
   };
 
   // CONTRACT credits and the planned sick netto.
@@ -1145,7 +1146,7 @@ export function shiftBasedLeaveRelief(input: {
     const value = givingWayByDate.get(dateStr) ?? 0;
     const split = halfSplitDates.has(dateStr);
     const company = Math.round(split ? value / 2 : value);
-    if (split) halfSplitRemainder.set(dateStr, value - company);
+    if (split) halfSplitRemainder.set(dateStr, remainingHalfMinutes(value));
     holidayReliefByDate.set(dateStr, company);
     holidayMinutes += company;
   }
