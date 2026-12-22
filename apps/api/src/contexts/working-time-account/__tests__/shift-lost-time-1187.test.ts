@@ -176,6 +176,7 @@ function weekRelief(setup: Setup) {
     plannedNettoByDate,
     referenceNettoByDate,
     holidayDateStrings: new Set(setup.holidays ?? []),
+    halfCompanyDateStrings: new Set(),
     absences: absenceRows(setup.absences ?? []),
     bsPriority: bsDayPriority(bsDates, TZ),
     claimed,

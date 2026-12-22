@@ -21,9 +21,10 @@
  * unknown `employeeId`/`salonId` never leaks another tenant's data (T-100-09/T-71b-07): it is
  * absent from the result or yields `[]`.
  *
- * OUT OF SCOPE, deliberately: Christmas-Eve/New-Year's-Eve company rules and `SchoolHolidayPeriod`
- * (`federalStateOverride`/BS resolution) stay tenant-wide — this module answers only the STATUTORY
- * holiday question.
+ * OUT OF SCOPE, deliberately: the Christmas-Eve/New-Year's-Eve company rules stay tenant-wide and are
+ * decided only by `../company-days.ts` (Issue #1191) — {@link holidaysAtWorkLocation} and
+ * {@link holidaysForSalon} never yield them (statutory and manual holidays only).
+ * `SchoolHolidayPeriod` (`federalStateOverride`/BS resolution) stays tenant-wide too.
  */
 import type { Prisma } from "@clokr/db";
 import { getHolidays, STATE_MAP, type FederalStateCode } from "../holidays";

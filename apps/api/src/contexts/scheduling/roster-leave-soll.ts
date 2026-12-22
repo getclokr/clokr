@@ -190,6 +190,7 @@ export async function shiftBasedLeaveMinutesByEmp(
         plannedNettoByDate,
         referenceNettoByDate,
         holidayDateStrings: holidaysByEmp.get(emp.id) ?? new Set<string>(),
+        halfCompanyDateStrings: new Set<string>(),
         absences: [...(absencesByEmp.get(emp.id) ?? [])],
         bsPriority: bsDayPriority(bsInRun, tz),
         claimed: input.claimSetFor(emp.id),
