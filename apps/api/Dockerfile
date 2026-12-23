@@ -1,6 +1,6 @@
 # ── Stage 1: Install dependencies ───────────────────────────────────────────
 FROM node:24-alpine AS deps
-RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
@@ -134,7 +134,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     /usr/local/lib/node_modules/corepack/shims/npm.ps1 /usr/local/lib/node_modules/corepack/shims/npx \
     /usr/local/lib/node_modules/corepack/shims/npx.cmd /usr/local/lib/node_modules/corepack/shims/npx.ps1 \
     && rm -rf /tmp/* /root/.npm/_cacache
-RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app
 
 # node_modules assembly: the production-scoped dependency closure (Stage 3) plus the
