@@ -8608,8 +8608,9 @@ eines Monats darf nicht vom Rechenzeitpunkt abhängen; die Einstellungsseite zei
 
 - Die Überstundenausgleich-Buchung bei „Nach Schichtplan“ (`scheduledLeaveMinutes`, SHIFT_BASED-Zweig) kennt weder Feiertage noch
   Betriebstage: Folge-Ticket #1195.
-- Ein Monatswechsel innerhalb einer Woche zählt bei „Nach Schichtplan“ mit weniger Vertragstagen mehr Vertragstage im Wochenfortschritt:
-  Folge-Ticket #1196 (nicht durch #1191 entstanden).
+- Behoben mit #1196 für den Wochenfortschritt (nicht durch #1191 entstanden): Eine Woche mit einem Vertrag wird auch über den
+  Monatswechsel als eine ISO-Woche gerechnet, ein Vertragswechsel zum 1. bleibt je Abschnitt. Der Monatsabschluss deckelt eine vom
+  Monatswechsel geteilte Woche weiterhin je Monat (Befund mit Zahlen auf #1196).
 - Unverändert, weil weder Soll noch Preis: Anwesenheits- und Tagesstatus, Team-Woche, offene Punkte, Tagesliste im Stundennachweis,
   Kalender-Abo, Schicht-Erinnerungen, § 18 und § 4 Abs. 4 JArbSchG (nur gesetzliche Feiertage), Besetzungszählung im Dienstplan,
   Wochenkapazität (`getShiftBasedLeaveDaysForWeek`), und der schon vorher bestehende Preis 0,5 eines halben Antrags an einem gesetzlichen

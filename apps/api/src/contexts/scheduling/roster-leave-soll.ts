@@ -58,7 +58,8 @@ function dayStart(iso: string): Date {
  * The days it prices are claimed into `claimSetFor(person)`, so the roster's Ø-day loops find them
  * already claimed and price them at 0; days of a non-SHIFT_BASED contract in a mixed week stay with
  * those loops. The week is priced per calendar-month piece and per contract, like the saldo closes
- * months and `computeWeekProgress` splits the week.
+ * months; `computeWeekProgress` keeps a single-contract week whole since Issue #1196, and the two
+ * agree unless a week-part cap binds.
  *
  * "Planned" means the person's non-deleted shifts in ANY salon, independent of the caller's reach
  * and salon filter: the relief is a person figure like the contract Soll. Those shifts are only read

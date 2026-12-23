@@ -2197,12 +2197,21 @@ export function closeEmployeeMonth(input: CloseMonthInput): CloseMonthResult {
 // MONTHLY_HOURS employee's TODAY contract, but a contract change mid-week could still make one
 // piece MONTHLY_HOURS while the other is not, so the guard lives here too).
 //
+// Contract segments (Issue #1196): the pieces are resolved per calendar month as above and then
+// merged by `weekContractSegments()`, so a week that spans two months under one contract row is
+// priced as ONE ISO week. The core counts SHIFT_BASED contract days per ISO week-part and caps
+// each part at the contract days, so two pieces carried more contract days than the contract week
+// has; the roster Planungs-Soll (`GET /shifts/week`) prices the contract base over the whole week
+// the same way. A contract change on the 1st keeps two segments, each priced under its own
+// contract (#450/#481). The month close is NOT changed and still caps a month-split week once per
+// month (finding on #1196).
+//
 // Window convention (mirrors this file's own day-by-day partial loop and overtime-balance.ts's
-// partial-month block): per piece, `closeEmployeeMonth` is called TWICE — once over the WHOLE
-// piece with no entries (the piece's own Soll, carryOverIn 0, no rosterProration), and once over
-// the piece clipped to <= yesterday WITH its entries (to-date Soll and Ist). `monthStart` is
-// unused by `closeEmployeeMonth` itself (its only consumers are callers' own bookkeeping) — any
-// valid Date satisfies the type.
+// partial-month block): per segment, `closeEmployeeMonth` is called TWICE — once over the WHOLE
+// segment with no entries (the segment's own Soll, carryOverIn 0, no rosterProration), and once
+// over the segment clipped to <= yesterday WITH its entries (to-date Soll and Ist). `monthStart`
+// is unused by `closeEmployeeMonth` itself (its only consumers are callers' own bookkeeping) —
+// any valid Date satisfies the type.
 //
 // Pure read: no write, ever.
 //
@@ -2251,6 +2260,48 @@ function splitWeekIntoMonthPieces(days: readonly string[]): WeekMonthPiece[] {
   }
   pieces.push({ start: pieceStart, end: days[days.length - 1]! });
   return pieces;
+}
+
+/** What {@link weekContractSegments} reads of one calendar-month piece of the displayed week. */
+export type WeekContractPiece = WeekMonthPiece & {
+  /** The WorkSchedule row of the piece's month; `null` without a contract (never merges). */
+  contractId: string | null;
+  /** The Berufsschule slot set of the piece's month, serialised for comparison. */
+  bsSlotKey: string;
+  /** Whether a VOCATIONAL_SCHOOL absence day falls into the piece. */
+  hasSchoolDay: boolean;
+};
+
+/** A run of days priced by one core call, reading `piece`'s contract and BS slot set. */
+export type WeekContractSegment<T extends WeekContractPiece> = WeekMonthPiece & { piece: T };
+
+/**
+ * Issue #1196 - merge the calendar-month pieces of a week into contract segments. Adjacent pieces
+ * merge when both resolve the same WorkSchedule row and every Berufsschule credit stays what the
+ * month's own slot set gives it: the slot sets are equal, or at most one piece holds a school day,
+ * and then the merged segment reads that piece (else the first one).
+ *
+ * Exported for its unit test only; not re-exported from `index.ts`.
+ */
+export function weekContractSegments<T extends WeekContractPiece>(
+  pieces: readonly T[],
+): WeekContractSegment<T>[] {
+  const segments: WeekContractSegment<T>[] = [];
+  for (const piece of pieces) {
+    const last = segments[segments.length - 1];
+    if (
+      last &&
+      last.piece.contractId !== null &&
+      last.piece.contractId === piece.contractId &&
+      (last.piece.bsSlotKey === piece.bsSlotKey || !(last.piece.hasSchoolDay && piece.hasSchoolDay))
+    ) {
+      last.end = piece.end;
+      if (!last.piece.hasSchoolDay && piece.hasSchoolDay) last.piece = piece;
+    } else {
+      segments.push({ start: piece.start, end: piece.end, piece });
+    }
+  }
+  return segments;
 }
 
 /**
@@ -2386,36 +2437,61 @@ export async function computeWeekProgress(
     unterrichtsMinutes: ab.unterrichtsMinutes ?? null,
   }));
 
+  // Phase 76.31 (D-06) — BS slot overrides for each piece's own calendar month, and whether the
+  // piece holds a school day (both decide the merge below, Issue #1196).
+  const bsPieces = await Promise.all(
+    pieceSchedules.map(async ({ piece, calMonthStart, schedule }) => {
+      const bsSlots = await loadBsSlotOverrides(app.prisma, employeeId, calMonthStart);
+      return {
+        start: piece.start,
+        end: piece.end,
+        schedule,
+        bsSlots,
+        contractId: !isNoContractSchedule(schedule) && "id" in schedule ? schedule.id : null,
+        bsSlotKey: JSON.stringify([
+          bsSlots.employeeSlots,
+          bsSlots.patternSlots,
+          bsSlots.patternUnterrichtsMinutenByDow,
+        ]),
+        hasSchoolDay: absencesInput.some(
+          (ab) =>
+            ab.type === "VOCATIONAL_SCHOOL" &&
+            dateStrInTz(ab.startDate, tz) <= piece.end &&
+            dateStrInTz(ab.endDate, tz) >= piece.start,
+        ),
+      };
+    }),
+  );
+
   let weekSollMinutes = 0;
   let toDateSollMinutes = 0;
   let toDateWorkedMinutes = 0;
   let todaySollMinutes = 0;
 
-  for (const { piece, calMonthStart, schedule } of pieceSchedules) {
-    const pieceStartDate = new Date(piece.start + "T00:00:00Z");
-    const pieceEndDate = new Date(piece.end + "T00:00:00Z");
+  for (const segment of weekContractSegments(bsPieces)) {
+    const { schedule } = segment.piece;
+    const { employeeSlots, patternSlots, patternUnterrichtsMinutenByDow } = segment.piece.bsSlots;
+    const segmentStartDate = new Date(segment.start + "T00:00:00Z");
+    const segmentEndDate = new Date(segment.end + "T00:00:00Z");
 
-    // Phase 76.31 (D-06) — BS slot overrides for the piece's own calendar month.
-    const { employeeSlots, patternSlots, patternUnterrichtsMinutenByDow } =
-      await loadBsSlotOverrides(app.prisma, employeeId, calMonthStart);
-
-    const pieceHolidays = new Set(
-      [...weekHolidayDateStrings].filter((d) => d >= piece.start && d <= piece.end),
+    const segmentHolidays = new Set(
+      [...weekHolidayDateStrings].filter((d) => d >= segment.start && d <= segment.end),
     );
-    const pieceShifts = weekShifts
+    const segmentShifts = weekShifts
       .filter(
-        (sh) => dateStrInTz(sh.date, tz) >= piece.start && dateStrInTz(sh.date, tz) <= piece.end,
+        (sh) =>
+          dateStrInTz(sh.date, tz) >= segment.start && dateStrInTz(sh.date, tz) <= segment.end,
       )
       .map((sh) => ({ date: sh.date, startTime: sh.startTime, endTime: sh.endTime }));
-    // Issues #1187 / #1189: everything before the piece - the core clips to its window.
-    const pieceReferenceShifts = weekShifts
-      .filter((sh) => dateStrInTz(sh.date, tz) < piece.start)
+    // Issues #1187 / #1189: everything before the segment - the core clips to its window.
+    const segmentReferenceShifts = weekShifts
+      .filter((sh) => dateStrInTz(sh.date, tz) < segment.start)
       .map((sh) => ({ date: sh.date, startTime: sh.startTime, endTime: sh.endTime }));
 
     const sharedPieceInput = {
       employeeId,
-      monthStart: pieceStartDate,
-      monthFirstDay: pieceStartDate,
+      monthStart: segmentStartDate,
+      monthFirstDay: segmentStartDate,
       tz,
       carryOverIn: 0,
       schedule: schedule as Record<string, unknown>,
@@ -2426,8 +2502,8 @@ export async function computeWeekProgress(
       breakOver9hOverride: employee.breakOver9hOverride ?? null,
       birthDate: employee.birthDate ?? null, // Issue #1056
       companyDayRules: companyDayRulesOf(tenantConfig), // Issue #1191
-      shifts: pieceShifts,
-      referenceShifts: pieceReferenceShifts,
+      shifts: segmentShifts,
+      referenceShifts: segmentReferenceShifts,
       approvedLeave: approvedLeaveInput,
       absences: absencesInput,
       tenantConfig: tenantCfg,
@@ -2438,22 +2514,23 @@ export async function computeWeekProgress(
       accountCorrections: [],
     };
 
-    // Whole piece, no entries — the piece's own Soll (D-06: the WHOLE week's net Soll).
-    const wholePieceResult = closeEmployeeMonth({
+    // Whole segment, no entries — the segment's own Soll (D-06: the WHOLE week's net Soll).
+    const wholeSegmentResult = closeEmployeeMonth({
       ...sharedPieceInput,
-      monthEnd: pieceEndDate,
-      monthLastDay: pieceEndDate,
+      monthEnd: segmentEndDate,
+      monthLastDay: segmentEndDate,
       entries: [],
-      holidayDateStrings: pieceHolidays,
+      holidayDateStrings: segmentHolidays,
     });
-    weekSollMinutes += wholePieceResult.expectedMinutes;
+    weekSollMinutes += wholeSegmentResult.expectedMinutes;
 
-    // Issue #596 (#845): today's own Soll — the piece's core on the one day, no entries (the
+    // Issue #596 (#845): today's own Soll — the core on the one day, no entries (the
     // goal of the day, not its saldo; today still never counts towards the saldo, #438).
     // Issue #1188 (owner decision 22.12.2026): a SHIFT_BASED day goal is today's planned roster
     // netto after relief, not the contract average day of C_net; week Soll and the to-date pair
-    // keep C_net.
-    if (todayStr >= piece.start && todayStr <= piece.end) {
+    // keep C_net. The segment merge (#1196) cannot move this value: the today window reads only
+    // today's rows, and R and the half-day remainder read no reference shifts.
+    if (todayStr >= segment.start && todayStr <= segment.end) {
       const todayResult = closeEmployeeMonth({
         ...sharedPieceInput,
         monthStart: todayDate,
@@ -2461,7 +2538,7 @@ export async function computeWeekProgress(
         monthEnd: todayDate,
         monthLastDay: todayDate,
         entries: [],
-        holidayDateStrings: new Set([...pieceHolidays].filter((d) => d === todayStr)),
+        holidayDateStrings: new Set([...segmentHolidays].filter((d) => d === todayStr)),
       });
       todaySollMinutes =
         String(schedule.type ?? "") === "SHIFT_BASED"
@@ -2469,15 +2546,15 @@ export async function computeWeekProgress(
           : todayResult.expectedMinutes;
     }
 
-    // The piece clipped to <= yesterday, with its entries — to-date Soll and Ist (issue #438:
-    // today never counts). A piece entirely after yesterday (a future piece of the current
+    // The segment clipped to <= yesterday, with its entries — to-date Soll and Ist (issue #438:
+    // today never counts). A segment entirely after yesterday (a future segment of the current
     // week) contributes nothing to the to-date pair.
-    if (piece.start > yesterdayStr) continue;
-    const clippedEndStr = piece.end <= yesterdayStr ? piece.end : yesterdayStr;
+    if (segment.start > yesterdayStr) continue;
+    const clippedEndStr = segment.end <= yesterdayStr ? segment.end : yesterdayStr;
     const clippedEndDate = new Date(clippedEndStr + "T00:00:00Z");
-    const pieceEntries = toDateEntries
+    const segmentEntries = toDateEntries
       .filter(
-        (e) => dateStrInTz(e.date, tz) >= piece.start && dateStrInTz(e.date, tz) <= clippedEndStr,
+        (e) => dateStrInTz(e.date, tz) >= segment.start && dateStrInTz(e.date, tz) <= clippedEndStr,
       )
       .map((e) => ({
         date: e.date,
@@ -2485,13 +2562,13 @@ export async function computeWeekProgress(
         endTime: e.endTime!,
         breakMinutes: e.breakMinutes,
       }));
-    const clippedHolidays = new Set([...pieceHolidays].filter((d) => d <= clippedEndStr));
+    const clippedHolidays = new Set([...segmentHolidays].filter((d) => d <= clippedEndStr));
 
     const toDateResult = closeEmployeeMonth({
       ...sharedPieceInput,
       monthEnd: clippedEndDate,
       monthLastDay: clippedEndDate,
-      entries: pieceEntries,
+      entries: segmentEntries,
       holidayDateStrings: clippedHolidays,
     });
     toDateSollMinutes += toDateResult.expectedMinutes;

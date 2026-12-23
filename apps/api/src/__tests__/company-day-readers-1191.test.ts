@@ -406,6 +406,8 @@ describe("Issue #1191 - every reader computes the same figure", () => {
     expect((await rosterOf(dec(22))).contractSollMinutesByEmp[id]).toBe(375);
     // 29.12.-4.1.: the roster counts one contract week, 1500 - 188 (HALF 31.) - 375 (1.1.).
     expect((await rosterOf(dec(29))).contractSollMinutesByEmp[id]).toBe(937);
+    // Issue #1196: one contract week 1500 - 188 (HALF 31.12.) - 375 (1.1.); before 1312.
+    expect(await weekSollOf(id, dec(29))).toBe(937);
     const salon = await get(`/api/v1/shifts/week?date=${dec(29)}&salonId=${seed.salonId}`);
     expect(salon.contractSollMinutesByEmp).toBeNull();
   });
