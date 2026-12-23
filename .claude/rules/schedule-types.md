@@ -147,8 +147,9 @@ FULL calendar month)` (Ø-Methode; a half day reduces by half; one `Math.round()
   MONTHLY_HOURS days of a mixed-contract week, display only). Closed months keep their figures;
   `scripts/audit-1191-company-day-soll.ts` lists them and the differing leave prices read-only,
   corrections only via #599. Known gaps: the SHIFT_BASED Überstundenausgleich booking ignores
-  holidays and company days (#1195); a week spanning two months over-counts SHIFT_BASED contract
-  days in the week progress (#1196).
+  holidays and company days (#1195); since #1196 the week progress (computeWeekProgress) prices a
+  single-contract week across a month boundary as one ISO week (contract segments); the month close
+  still caps a month-split ISO week once per month (finding on #1196).
 - **Divergent legacy rows MUST NOT be "corrected" (Phase 95b, D-01).** Surface them with
   `pnpm --filter @clokr/api exec tsx scripts/audit-workdays-vs-day-hours.ts` — then leave them
   alone. `workDays` is the source of truth for leave consumption (`calculateWorkDays`) and pro-rata
