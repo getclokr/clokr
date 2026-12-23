@@ -2,7 +2,7 @@
 # Feeds only the prod-deps stage (`pnpm deploy`), which copies platform-specific packages and
 # therefore has to run on the target platform.
 FROM node:24-alpine AS deps
-RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
@@ -20,7 +20,7 @@ RUN pnpm install --frozen-lockfile
 # install (native build tooling such as Rolldown must match the build host, not the target) and
 # only the output is copied into the per-platform runtime stage.
 FROM --platform=$BUILDPLATFORM node:24-alpine AS build
-RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.10 --activate
 WORKDIR /app
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./

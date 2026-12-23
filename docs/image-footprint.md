@@ -673,6 +673,9 @@ broken scan.
 
 ## IMG-05 — pnpm 10.34.6 bump: CVE-2026-93748 exception and `.trivyignore` retirement (quick-261008-d41)
 
+> Superseded on 2026-12-23 by the quick-261223-e4q section at the end of this file (pnpm 10.34.10):
+> the measurements below are historical and stay as recorded.
+
 Environment: Docker server 29.2.1, host `linux/arm64`, Trivy 0.70.0 (`aquasec/trivy:0.70.0`, DB
 version 2, `UpdatedAt` 2026-10-07T07:38:55Z, downloaded 2026-10-08T07:28:19Z; command:
 `docker run --rm -v trivy-cache:/root/.cache/trivy aquasec/trivy:0.70.0 version`), measured
@@ -814,3 +817,179 @@ v10.34.6`) and in both Docker `deps` stages (both builds exit 0); `git diff pnpm
 - `clokr-api:cve-test`: `pnpm tsx --version` from `/app/apps/api` → `tsx v4.23.15` / `node v24.21.0`,
   exit 0.
 - `clokr-web:cve-test`: `command -v pnpm` returns nothing.
+
+## IMG-05 — pnpm 10.34.10 bump: vendored `tar` exception and CVE-2026-93748 retirement (quick-261223-e4q)
+
+Environment: Docker server 29.9.3, host `linux/arm64`, Trivy 0.70.0 (`aquasec/trivy:0.70.0`, DB
+version 2, `UpdatedAt` 2026-12-23T07:13:21Z, downloaded 2026-12-23T09:20:52Z; command:
+`docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy aquasec/trivy:0.70.0 version --format json`),
+measured 2026-12-23. Images `clokr-api:e4q-test` and `clokr-web:e4q-test` were built from the
+worktree root with
+`docker build --pull --no-cache-filter runtime -f apps/<app>/Dockerfile -t clokr-<app>:e4q-test .`.
+The "before" images are the CI images `ghcr.io/getclokr/clokr-api:sha-5edf662` and
+`ghcr.io/getclokr/clokr-web:sha-5edf662` (pnpm 10.34.6, `linux/arm64` variant), scanned unignored
+with the same Trivy/DB. All scan commands are
+`docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy aquasec/trivy:0.70.0 image --quiet --scanners vuln --format json <image>`
+(no `--severity` flag for the "all severities" scans, `--severity CRITICAL,HIGH` for the
+gate-severity scans); raw JSON was kept under `.planning/quick/261223-e4q-…/scans/` (gitignored).
+
+### Why
+
+The "Build & Push" workflow on `main` failed on four consecutive runs from 2026-12-22 12:17 UTC
+(`gh run list --workflow "Build & Push" --branch main`), which blocks the v2.2.0 release. 26 open
+code-scanning alerts of category `trivy-container-clokr-api`
+(`gh api "repos/getclokr/clokr/code-scanning/alerts?state=open"`), all inside corepack's pnpm
+10.34.6 bundle in the API runtime image: `tar` 7.5.22 (22 ids), `cross-spawn` 7.0.6 (3 ids, one of
+them CRITICAL) and `http-cache-semantics` 4.2.0 (`CVE-2026-93750`). The unignored scan of
+`sha-5edf662` shows exactly these 26 HIGH/CRITICAL findings.
+
+### What pnpm 10.34.10 vendors
+
+Measured inside `clokr-api:e4q-test` (and, for the 10.34.6 column, inside `sha-5edf662`) with
+`node -p 'require("/root/.cache/node/corepack/v1/pnpm/<version>/dist/node_modules/<pkg>/package.json").version'`
+(`pnpm --version` prints `10.34.10`; `ls /root/.cache/node/corepack/v1/pnpm/` lists exactly
+`10.34.10`). 10.34.10 is the registry's `latest-10` and the highest 10.x version
+(`npm view pnpm versions`, sorted with `sort -V`); pnpm stays on 10.x per D-05 (Phase 102).
+
+| Vendored package     | pnpm 10.34.6 | pnpm 10.34.10 | Relevant fix threshold                                      |
+| -------------------- | ------------ | ------------- | ----------------------------------------------------------- |
+| tar                  | 7.5.22       | 7.5.24        | CVE-2026-140242 ≥ 7.5.24; the 21 other ids ≥ 8.0.0 or 8.0.2 |
+| cross-spawn          | 7.0.6        | 7.1.2         | CVE-2026-137197 ≥ 7.1.1, -137198 ≥ 7.1.0, -137199 ≥ 7.1.0   |
+| http-cache-semantics | 4.2.0        | 4.3.0         | CVE-2026-93750 ≥ 4.3.0                                      |
+| make-fetch-happen    | 14.0.3       | 14.0.3        | no finding either side                                      |
+| node-gyp             | 11.5.0       | 11.5.0        | no finding either side                                      |
+
+### node-tar 7.5.24 (21 HIGH ids) — the new exception
+
+**Advisories** (`gh api "advisories?cve_id=<id>"` per id, 2026-12-23). All are severity high,
+reviewed, and have `withdrawn_at` null.
+
+| CVE             | GHSA                | Reviewed   | Vulnerable range     | First patch | Summary                                                                                                                                                    |
+| --------------- | ------------------- | ---------- | -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CVE-2026-140118 | GHSA-343g-5v7x-x325 | 2026-12-07 | `< 8.0.0`            | 8.0.0       | node-tar: Uncapped linkpath drives quadratic getDirs in async path reservation causing uncatchable OOM DoS                                                 |
+| CVE-2026-140119 | GHSA-5qxq-cgm8-6j7r | 2026-12-07 | `< 8.0.0`            | 8.0.0       | node-tar async extract: deep symlink linkpath reaches quadratic getDirs, causing uncatchable heap-exhaustion DoS                                           |
+| CVE-2026-140229 | GHSA-9239-v992-p74f | 2026-12-05 | `< 8.0.0`            | 8.0.0       | node-tar: Denial of service via unbounded memory allocation bypassing maxDecompressionRatio                                                                |
+| CVE-2026-140230 | GHSA-xm6h-2993-3ch9 | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar PathReservations.getDirs() quadratic memory amplification via unbounded symlink linkpath depth — uncatchable OOM process kill                     |
+| CVE-2026-140231 | GHSA-9hmx-4f52-v64x | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Decompression within the ratio limit is buffered in memory without backpressure, and zero-size entries queue without bound                       |
+| CVE-2026-140234 | GHSA-wpwg-r92p-fjjh | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Incomplete NUL-byte truncation in ustar, GNU, and PAX names causes name differentials and async crashes                                          |
+| CVE-2026-140235 | GHSA-rgjp-p5j7-w36x | 2026-12-02 | `>= 7.5.0, < 8.0.0`  | 8.0.0       | node-tar parses PAX extended headers by newline-splitting instead of length-delimiting, causing record dropping and forged-field injection                 |
+| CVE-2026-140236 | GHSA-qv2w-fc3h-pm27 | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Archive framing differential from PAX size still being applied to GNU/PAX meta entries via ReadEntry and related size/precedence inconsistencies |
+| CVE-2026-140238 | GHSA-mpg7-vg3p-wc3m | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Newline injection in PAX extended-header records enables entry-attribute forgery (path overwrite → npm postinstall RCE on Windows)               |
+| CVE-2026-140239 | GHSA-ffhw-4r4q-5cwv | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Global PAX extended header injects attacker-controlled linkpath into tar.Parser entries, bypassing strict-mode validation                        |
+| CVE-2026-140240 | GHSA-7c32-79xj-j3jp | 2026-12-02 | `< 8.0.2`            | 8.0.2       | node-tar: A small archive exhausts memory or CPU through path-reservation bookkeeping                                                                      |
+| CVE-2026-140241 | GHSA-72fp-85cc-g945 | 2026-12-02 | `>= 7.5.22, < 8.0.0` | 8.0.0       | node-tar crashes the process with an uncaught exception on a 4-byte zstd magic header when the Node runtime lacks native zstd                              |
+| CVE-2026-140244 | GHSA-mhqm-9wj8-w7r4 | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Symlink containment bypass via nested symlink + '..' (lexical linkpath check)                                                                    |
+| CVE-2026-140245 | GHSA-jmj2-9c5q-vw73 | 2026-12-02 | `>= 7.5.5, < 8.0.0`  | 8.0.0       | node-tar: Symlink linkpath containment bypass via entry paths ending in '/.'                                                                               |
+| CVE-2026-140246 | GHSA-hqgx-p3r3-2cfg | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: SymbolicLink extraction escapes the extraction directory on non-Windows hosts via a backslash separator differential                             |
+| CVE-2026-140247 | GHSA-gvrf-jx37-rjv5 | 2026-12-02 | `< 8.0.0`            | 8.0.0       | node-tar: Symlink linkpath escape check is lexical: '..' after an in-archive symlink creates symlinks outside the extraction directory                     |
+| CVE-2026-140248 | GHSA-6wwr-g865-f46r | 2026-12-02 | `>= 7.5.22, < 8.0.0` | 8.0.0       | node-tar: Nested symlink target can escape node-tar extraction root                                                                                        |
+| CVE-2026-140249 | GHSA-4pf9-5fpx-xmr6 | 2026-12-02 | `>= 7.5.5, < 8.0.0`  | 8.0.0       | node-tar: Symlink target escapes the extraction directory through an in-archive symlink chain                                                              |
+| CVE-2026-140250 | GHSA-3wwj-8j6r-q339 | 2026-12-02 | `>= 7.5.5, < 8.0.0`  | 8.0.0       | node-tar: Symlink containment bypass via chained symlinks lets tar.x() create links that resolve outside the extraction directory (regression since 7.5.5) |
+| CVE-2026-140251 | GHSA-98v3-7xjr-fg83 | 2026-12-02 | `>= 7.5.22, < 8.0.0` | 8.0.0       | node-tar async extraction deadlocks permanently when an entry's linkpath is a hierarchical relative of its own path                                        |
+| CVE-2026-140252 | GHSA-25mm-r35j-6hgm | 2026-12-01 | `>= 7.5.22, < 8.0.0` | 8.0.0       | node-tar UnpackSync never completes sync-stream extraction after any failing entry (PEND/UNPEND imbalance)                                                 |
+
+**Fix availability.** Every range covers 7.5.24 and every first patch is 8.0.0 or later.
+`npm view tar versions` (7.x entries, `sort -V`) ends at 7.5.24, so no 7.x backport exists
+(`latest` is 8.1.12). The copy is vendored inside pnpm's own `dist/`, so `pnpm.overrides` does not
+reach it, and 10.34.10, the newest 10.x release, vendors 7.5.24.
+
+**Location** (`find / -path '*/node_modules/tar/package.json'`, run as root in each image): API image
+— exactly one, `/root/.cache/node/corepack/v1/pnpm/10.34.10/dist/node_modules/tar`; web image — none
+(`command -v pnpm` returns nothing, no corepack/pnpm cache). `grep -cE '^  tar@' pnpm-lock.yaml` →
+`0`; the `tar: '>=7.5.12'` override in `package.json` / the lockfile's `overrides` block resolves no
+package.
+
+**Static chain** (read of every `dist/node_modules/{*,@*/*}/package.json`): `node-gyp@11.5.0`
+declares `tar` and `make-fetch-happen`, `make-fetch-happen@14.0.3` declares `cacache`,
+`cacache@19.0.1` declares `tar`. No other vendored package declares any of the three. This is
+node-gyp's download-and-extract path for native addon builds during `pnpm install`.
+`grep -oF … | wc -l` in `dist/pnpm.cjs` and `dist/worker.js`: `/node_modules/tar/`, `.pnpm/tar@`,
+`TAR_BAD_ARCHIVE` and `TAR_ENTRY_INVALID` are all 0 in both, so node-tar is not inlined
+(`tar-stream`, which is inlined, is a different package).
+
+**Dynamic proof.** A `Module._resolveFilename` hook (`NODE_OPTIONS=--require=/hook/resolve-hook.cjs`)
+was attached to `pnpm tsx --version`, run with working directory `/app/apps/api` (the anonymizer
+CronJob's command shape, `charts/clokr-app/templates/cronjob-anonymizer.yaml:51`). Result:
+`tsx v4.23.15` printed, **839** resolution calls logged, **0** loading `tar`, **0** referencing
+`cacache`, `make-fetch-happen` or `http-cache-semantics`, **0** referencing `node-gyp` other than the
+bin-path constant `node-gyp/bin/node-gyp` (`dist/pnpm.cjs:98950`,
+`DEFAULT_NODE_GYP_PATH = resolveFrom(__dirname, "node-gyp/bin/node-gyp")`). Control: requiring the
+vendored `tar` directly under the same hook logs a `/node_modules/tar/` line, so the hook can see
+it. Limit of the method: the hook observes CommonJS resolution, not ESM `import`; `pnpm.cjs` and
+node-gyp's closure load through `require`. `docker-entrypoint.sh` contains no pnpm invocation; the
+runtime pnpm calls are `pnpm tsx scripts/anonymize-dump.ts` (CronJob) and operator scripts of the
+same shape.
+
+### CVE-2026-93748 (http-cache-semantics) — exception retired
+
+The advisory `GHSA-ch52-4w7c-c8xp` was withdrawn (`withdrawn_at` 2026-10-28T21:13:39Z). The
+unignored full-severity scans of both new images report 0 findings for the id (the vendored copy is
+4.3.0), and the scan of `sha-5edf662` already reported 0 with 4.2.0. By the dead-exception rule
+(DISC-01 above) the `.trivyignore` entry is removed.
+
+### Per-id before / after
+
+"api before" = unignored full-severity scan of `ghcr.io/getclokr/clokr-api:sha-5edf662`; "api after"
+/ "web after" = unignored full-severity scans of `clokr-api:e4q-test` / `clokr-web:e4q-test`. Counts
+are the number of findings with that `VulnerabilityID`. The web image had zero findings at any
+severity before and after.
+
+| Id              | Package              | api before | api after | web after | Verdict                                                    |
+| --------------- | -------------------- | ---------- | --------- | --------- | ---------------------------------------------------------- |
+| CVE-2026-93748  | http-cache-semantics | 0          | 0         | 0         | RETIRE (dead — advisory withdrawn, Trivy-silent)           |
+| CVE-2026-93750  | http-cache-semantics | 1          | 0         | 0         | RETIRE (version-patched by 10.34.10: 4.2.0 → 4.3.0)        |
+| CVE-2026-137197 | cross-spawn          | 1          | 0         | 0         | RETIRE (version-patched by 10.34.10: 7.0.6 → 7.1.2)        |
+| CVE-2026-137198 | cross-spawn          | 1          | 0         | 0         | RETIRE (version-patched by 10.34.10: 7.0.6 → 7.1.2)        |
+| CVE-2026-137199 | cross-spawn          | 1          | 0         | 0         | RETIRE (version-patched by 10.34.10: 7.0.6 → 7.1.2)        |
+| CVE-2026-140118 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140119 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140229 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140230 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140231 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140234 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140235 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140236 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140238 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140239 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140240 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140241 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140242 | tar                  | 1          | 0         | 0         | RETIRE (version-patched by 10.34.10: 7.5.22 → 7.5.24)      |
+| CVE-2026-140244 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140245 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140246 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140247 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140248 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140249 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140250 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140251 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+| CVE-2026-140252 | tar                  | 1          | 1         | 0         | KEEP (new — fixed only in tar 8.x, measured non-reachable) |
+
+Remaining findings after the change (unignored), API: the 21 excepted HIGH `tar` ids plus 14
+MEDIUM/LOW (among them `CVE-2026-140237` on the same vendored `tar`); none of the MEDIUM/LOW is
+gated. Web: none.
+
+### Gated scan (CI-equivalent)
+
+Command: `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy -v "$PWD/.trivyignore:/.trivyignore" aquasec/trivy:0.70.0 image --quiet --severity CRITICAL,HIGH --ignorefile /.trivyignore --scanners vuln --exit-code 1 <image>`
+with the new `.trivyignore` (severity filter and workflow config unchanged). Every id in the file has
+at least one hit in the unignored scans (no dead entry).
+
+| Image                                    | Exit code |
+| ---------------------------------------- | --------- |
+| `clokr-api:e4q-test`                     | 0         |
+| `clokr-web:e4q-test`                     | 0         |
+| `clokr-api:e4q-test` without ignore file | 1         |
+
+### Functional proof
+
+- `pnpm install --frozen-lockfile` under pnpm 10.34.10 succeeded on the host and in both Docker
+  `deps` stages (both builds exit 0); `git diff pnpm-lock.yaml` is empty.
+- `clokr-api:e4q-test`: `pnpm tsx --version` from `/app/apps/api` → `tsx v4.23.15` / `node v24.24.0`,
+  exit 0.
+- `clokr-web:e4q-test`: `command -v pnpm` returns nothing.
+
+### Open follow-up: prune node-gyp's closure
+
+Removing node-gyp and its closure (`tar`, `cacache`, `make-fetch-happen`) from the runtime image's
+corepack cache would make these exceptions unnecessary. This change does not do it: editing a
+corepack-managed bundle would be a new pattern and needs an owner decision.
