@@ -126,9 +126,9 @@ RUN apk update && apk upgrade --no-cache \
 # affect corepack: corepack has no dependency on npm (verified — corepack's own package.json
 # declares none, and `corepack enable && corepack prepare pnpm@... --activate` succeeds
 # unmodified in an npm-free node:24-alpine image). Do NOT reinstall npm to "fix" a corepack
-# issue if one ever appears — look elsewhere first. Corepack's pnpm 10.34.6 vendors tar 7.5.22
-# (measured), past CVE-2026-73566's 7.5.21 threshold, so no tar exception remains (see
-# docs/image-footprint.md, quick-261008-d41).
+# issue if one ever appears — look elsewhere first. Corepack's pnpm 10.34.10 vendors tar 7.5.24
+# (measured), past CVE-2026-73566's 7.5.21 threshold; the tar ids fixed only in tar 8.x are a
+# measured, non-reachable `.trivyignore` exception (see docs/image-footprint.md, quick-261223-e4q).
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
     /usr/local/lib/node_modules/corepack/shims/npm /usr/local/lib/node_modules/corepack/shims/npm.cmd \
     /usr/local/lib/node_modules/corepack/shims/npm.ps1 /usr/local/lib/node_modules/corepack/shims/npx \

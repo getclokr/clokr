@@ -6,40 +6,57 @@
 # directly rather than assuming a runtime-exposure or fix-availability claim still holds (see
 # docs/cve-handling.md).
 
-# http-cache-semantics: max-stale handling in a SHARED cache can return another user's
-# security-zeroed cached response, e.g. a Set-Cookie (CVE-2026-93748, CWE-524, GHSA-ch52-4w7c-c8xp,
-# high, github_reviewed_at 2026-10-02, vulnerable range <= 4.2.0, NO first_patched_version, not
-# withdrawn — re-read from the advisory API on 2026-10-08).
+# node-tar 7.5.24: 21 HIGH ids, all about parsing, extracting or re-packing a crafted archive
+# (denial of service, symlink containment bypass, header/entry differentials). Every advisory is
+# reviewed (github_reviewed_at set) and none is withdrawn, re-read from the advisory API on
+# 2026-12-23: first patched version 8.0.0 (8.0.2 for CVE-2026-140240), and each vulnerable range
+# covers 7.5.24. GHSA ids and ranges per CVE: docs/image-footprint.md, quick-261223-e4q.
 # Present in exactly ONE location, the API image only:
-# /root/.cache/node/corepack/v1/pnpm/10.34.6/dist/node_modules/http-cache-semantics -> 4.2.0.
-# Absent from the web image (`find / -path "*/node_modules/http-cache-semantics/package.json"`
-# -> no hits; web has no corepack/pnpm cache at all) and absent from pnpm-lock.yaml (zero
-# occurrences), so no application copy exists.
-# No fix route: the registry now lists http-cache-semantics 4.3.0 (2026-10-04), but a diff of
-# its index.js against 4.2.0 shows the max-stale handling unchanged (4.3.0 fixes the unrelated
-# Vary-header issue, CVE-2026-93750), and Trivy still reports this id as `affected` with no fixed
-# version. Even a fixed release could not be applied here: the copy is vendored inside pnpm's own
-# dist bundle, so neither `pnpm.overrides` nor a lockfile change reaches it, and pnpm 10.34.6 is
-# the newest 10.x release (D-05, Phase 102: stay on the 10.x line).
-# Not reachable, measured in clokr-api:cve-test: the only dependency chain inside the pnpm
-# bundle is node-gyp@11.5.0 -> make-fetch-happen@14.0.3 -> http-cache-semantics — node-gyp's
-# download path for native addon builds during `pnpm install`. pnpm.cjs and worker.js contain
-# zero occurrences of `http-cache-semantics` or `make-fetch-happen`. The runtime never installs:
-# docker-entrypoint.sh has zero pnpm invocations and the only runtime pnpm call is
-# `pnpm tsx scripts/anonymize-dump.ts` (charts/clokr-app/templates/cronjob-anonymizer.yaml:51),
-# a run command against our own baked workspace. Verified dynamically, not just asserted: a Node
-# `Module._resolveFilename` hook (`NODE_OPTIONS=--require <hook>.cjs`) attached to a real
-# `pnpm tsx --version` in /app/apps/api (the CronJob's command shape and directory) logged 837
-# real module-resolution calls; zero of them referenced `http-cache-semantics` or
-# `make-fetch-happen`. The one line mentioning `node-gyp` is pnpm resolving the node-gyp bin PATH
-# into a constant at start-up (pnpm.cjs:98349, resolveFrom(..., "node-gyp/bin/node-gyp")); no file
-# under node-gyp/ was loaded, so its dependency closure was never entered.
-# Corroborating only: make-fetch-happen's cache is a private on-disk download cache for the
-# invoking process, not a shared multi-user cache answering other users' requests, which is the
-# precondition of this CVE.
-# Revisit: remove when http-cache-semantics publishes a release that fixes the max-stale issue
-# AND a pnpm 10.x release vendors it (check the registry's semver-sorted 10.x tail, not just the
-# latest tag), or when the monorepo moves to a pnpm line that vendors a fixed copy, or when pnpm
-# leaves the API runtime image. Re-verify immediately if `http-cache-semantics` ever appears in
-# pnpm-lock.yaml: an id-level ignore would then also cover an application copy.
-CVE-2026-93748
+# /root/.cache/node/corepack/v1/pnpm/10.34.10/dist/node_modules/tar -> 7.5.24.
+# Absent from the web image (`find / -path '*/node_modules/tar/package.json'` -> no hits) and
+# absent from pnpm-lock.yaml as a package (the `tar` entry in `pnpm.overrides` resolves none), so
+# no application copy exists.
+# No fix route: the tar 7.x line ends at 7.5.24 (no backport of the 8.0.0 fixes), the copy is
+# vendored inside pnpm's own dist bundle so neither `pnpm.overrides` nor a lockfile change reaches
+# it, and pnpm 10.34.10 is the newest 10.x release (D-05, Phase 102: stay on the 10.x line).
+# Not reachable, measured in clokr-api:e4q-test: inside the pnpm bundle only node-gyp@11.5.0 and
+# cacache@19.0.1 declare `tar`, cacache is declared only by make-fetch-happen@14.0.3, and that only
+# by node-gyp@11.5.0 — the chain used to build native addons during `pnpm install`. pnpm.cjs and
+# worker.js contain zero occurrences of `/node_modules/tar/`, `.pnpm/tar@`, `TAR_BAD_ARCHIVE` and
+# `TAR_ENTRY_INVALID`, so node-tar is not inlined (`tar-stream` is, and is a different package).
+# The runtime never installs: docker-entrypoint.sh has zero pnpm invocations and the only runtime
+# pnpm call is `pnpm tsx scripts/anonymize-dump.ts`
+# (charts/clokr-app/templates/cronjob-anonymizer.yaml:51), plus operator scripts of the same shape.
+# Verified dynamically: a Node `Module._resolveFilename` hook (`NODE_OPTIONS=--require <hook>.cjs`)
+# attached to a real `pnpm tsx --version` in /app/apps/api logged 839 module-resolution calls; zero
+# loaded `tar`, `cacache`, `make-fetch-happen` or any node-gyp file (pnpm only resolves the
+# node-gyp bin PATH into a constant at start-up, pnpm.cjs:98950). A control run that requires the
+# vendored tar is caught by the same hook.
+# Corroborating only: every advisory needs the process to parse or extract a crafted archive with
+# node-tar, and no code the runtime executes loads node-tar.
+# Revisit: remove when a pnpm 10.x release vendors tar >= 8.0.2 (check the registry's
+# semver-sorted 10.x tail, not just the `latest-10` tag), or when the monorepo moves to a pnpm
+# line that vendors it, or when pnpm leaves the API runtime image. Re-verify immediately if
+# `grep -E '^  tar@' pnpm-lock.yaml` ever matches: an id-level ignore would then also cover an
+# application copy.
+CVE-2026-140118
+CVE-2026-140119
+CVE-2026-140229
+CVE-2026-140230
+CVE-2026-140231
+CVE-2026-140234
+CVE-2026-140235
+CVE-2026-140236
+CVE-2026-140238
+CVE-2026-140239
+CVE-2026-140240
+CVE-2026-140241
+CVE-2026-140244
+CVE-2026-140245
+CVE-2026-140246
+CVE-2026-140247
+CVE-2026-140248
+CVE-2026-140249
+CVE-2026-140250
+CVE-2026-140251
+CVE-2026-140252
